@@ -145,6 +145,10 @@ struct ModelFitOptions {
   double alternative_cv_factor = 2.0;
   /// Fewer fitted points than this give a constant model only.
   size_t min_points = 3;
+  /// Leave out terms with a negative exponent and a logarithm, such as
+  /// P^-0.25 * log2(P)^2. They rise and fall again, which a time may do but
+  /// a quantity that approaches a bound (neighbours per process) does not.
+  bool monotonic_terms_only = false;
 };
 
 /// Result of fitting one series.
@@ -216,6 +220,7 @@ class ModelFitter {
     for (double e : exponents()) {
       for (int j = 0; j <= kMaxLogExponent; ++j) {
         if (e == 0.0 && j == 0) continue;
+        if (options.monotonic_terms_only && e < 0.0 && j > 0) continue;
         std::vector<double> x(n);
         bool usable = true;
         for (size_t k = 0; k < n; ++k) {
@@ -535,6 +540,15 @@ class PerformanceModeller {
                 return va > vb;
               });
     return result;
+  }
+
+  /// Fit a series given directly as values: cm.measured and cm.sigma hold one
+  /// entry per process count in frame.procs; the first frame.fit_points are
+  /// fitted, the rest are predicted and compared, and frame.predict_procs are
+  /// predicted. Used for quantities other than sampled time.
+  static void fit_values(ComponentModel& cm, const ModellingResult& frame,
+                         const ModellingOptions& options) {
+    fit_component(cm, frame, options);
   }
 
  private:

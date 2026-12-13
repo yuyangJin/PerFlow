@@ -49,6 +49,27 @@ path/to/perflow_post_analysis --model path/to/samples_P8 path/to/samples_P27 pat
 - 各规模应在同一运行方式下采集（例如都跨节点、每节点负载分布一致）；如果某个规模跨越了运行方式的变化
   （单节点到多节点、内存带宽饱和等），单一公式无法描述，外推会失真。
 
+- 同一命令还按进程间依赖把运行时间拆成"最慢进程的计算""等待较慢进程""不含等待的通信"三项分别建模
+  （`model.json` 的 `dependency`），程序时间按"最慢进程的计算 + 不含等待的通信"预测。
+
+通信量建模（可选，使用通信采样器 `libperflow_mpi_comm_sampler.so` 在三个以上进程规模下的输出）：
+
+```bash
+path/to/perflow_post_analysis --comm-model path/to/comm_P8 path/to/comm_P27 path/to/comm_P64 path/to/comm_P125 \
+    --holdout 1 --predict 512,1000 --json path/to/json_output_directory
+```
+
+- 对每个通信调用上下文（通信函数 + 调用路径）、每个通信函数和全部通信，分别拟合**每进程调用次数**和**每进程字节数**随进程数的模型，
+  输出报告和 `comm_model.json`（页面暂不显示该文件）。通信量由算法和区域划分决定，不受机器和其他进程影响，比时间规则得多。
+- 报告同时给出实测的每进程时间和每次调用时间：如果时间涨得比通信量快，多出来的部分是等待或竞争，而不是通信量变大。
+- `--call-sites` 把同一函数内的不同调用点分开建模；`--top N` 控制报告中列出的上下文个数。
+- 调用次数是精确计数；字节数和时间在自适应采样下是估计值。
+- 如果采集时记录了全部调用（`PERFLOW_COMM_ADAPTIVE=0 PERFLOW_COMM_INIT_PROB=1`，且没有丢弃记录），报告还会给出三部分，并写入 `comm_model.json` 的 `timing`：
+  - 依赖：最慢进程的计算、等待较慢进程、不含等待的通信，以及最慢的是哪个进程；
+  - 重叠：非阻塞请求未完成期间，进程有多少时间在计算、多少时间阻塞在 `MPI_Wait`/`MPI_Waitall`；
+  - 通信量换算成时间：`不含等待的通信 = a · 调用次数 + b · 字节数`，用通信量模型外推。
+  全量记录会拖慢大规模运行，这三部分的时间应当与时间中断采样的结果对照着看。
+
 3) 浏览器打开 `http://<host>:8000/`，选择 `calltree.json` 与（可选）`node_imbalance.json`、`scalability.json`、`model.json` 后点击「渲染」，或使用「从 json_out 加载」（需将 JSON 放在 `json_out/` 下）。
 
 ### 说明

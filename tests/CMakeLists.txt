@@ -33,6 +33,7 @@ add_executable(perflow_tests
     test_scalability_analysis.cpp
     test_adaptive_sampling.cpp
     test_performance_model.cpp
+    test_comm_volume_model.cpp
 )
 
 target_link_libraries(perflow_tests

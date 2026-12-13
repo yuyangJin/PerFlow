@@ -9,6 +9,10 @@
 ///   perflow_post_analysis --model <dir_P1> <dir_P2> <dir_P3> [...]
 ///                         [--weak|--strong] [--predict P1,P2,...]
 ///                         [--holdout N] [--json <output_dir>]
+///   perflow_post_analysis --comm-model <dir_P1> <dir_P2> <dir_P3> [...]
+///                         [--predict P1,P2,...] [--holdout N] [--call-sites]
+///                         [--top N] [--json <output_dir>]
+///     (directories with the output of libperflow_mpi_comm_sampler.so)
 ///   perflow_post_analysis --scalability <dir_P1> <dir_P2> [<dir_P3> ...]
 ///                         [--weak | --strong] [--freq <Hz>] [--fast]
 ///                         [--json <output_dir>]
@@ -28,6 +32,7 @@
 #include <fstream>
 #include <vector>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
@@ -48,6 +53,7 @@
 #include "sampling/library_map.h"
 #include "sampling/static_hash_map.h"
 #include "analysis/offset_converter.h"
+#include "analysis/comm_volume_model.h"
 #include "analysis/symbol_resolver.h"
 #include "analysis/performance_tree.h"
 #include "analysis/tree_builder.h"
@@ -1542,7 +1548,7 @@ static const char* model_confidence_name(ModelConfidence c) {
 
 static void write_component_model_json(std::ofstream& out,
                                        const ComponentModel& cm,
-                                       const ModellingResult& result,
+                                       const ModellingResult& /*result*/,
                                        const char* indent) {
   const PerformanceModel& m = cm.fit.best;
   out << indent << "{\"name\": ";
@@ -1860,6 +1866,484 @@ static int run_scalability_analysis(const std::vector<std::string>& data_dirs,
 }
 
 // ============================================================================
+// Communication volume modelling (data of the communication sampler)
+// ============================================================================
+
+static int detect_num_comm_ranks(const char* data_dir, int max_ranks = 4096) {
+  int num_ranks = 0;
+  for (int i = 0; i < max_ranks; ++i) {
+    char path[512];
+    std::snprintf(path, sizeof(path), "%s/perflow_comm_rank_%d.ctx.txt", data_dir, i);
+    if (!file_exists(path)) break;
+    num_ranks = i + 1;
+  }
+  return num_ranks;
+}
+
+/// Read the context summaries of one run and merge them over the ranks.
+/// Contexts are identified by the communication function and the names of
+/// its callers; with `call_sites` the calling instruction is kept as well, so
+/// that several calls inside one function stay apart.
+/// Read the per-call records of one process. Returns false unless every call
+/// of the process is in the file (sampling off, nothing dropped).
+static bool load_comm_timeline(const std::string& base, CommRankTiming& timing) {
+  // "# contexts: N  calls: C  sampled: S  dropped_records: D" in the summary
+  unsigned long long calls = 0, sampled = 0, dropped = 1;
+  {
+    std::ifstream in(base + ".ctx.txt");
+    std::string line;
+    while (std::getline(in, line) && !line.empty() && line[0] == '#') {
+      unsigned long long contexts = 0;
+      if (std::sscanf(line.c_str(),
+                      "# contexts: %llu calls: %llu sampled: %llu dropped_records: %llu",
+                      &contexts, &calls, &sampled, &dropped) == 4) {
+        break;
+      }
+    }
+  }
+  if (calls == 0 || sampled != calls || dropped != 0) return false;
+  FILE* f = std::fopen((base + ".samples.csv").c_str(), "r");
+  if (f == nullptr) return false;
+  std::vector<CommEvent> events;
+  events.reserve(static_cast<size_t>(calls));
+  char line[512];
+  while (std::fgets(line, sizeof(line), f) != nullptr) {
+    // ctx,func,peer,tag,bytes,start_s,duration_s,prob
+    char func[64];
+    unsigned ctx = 0;
+    int peer = 0, tag = 0;
+    unsigned long long bytes = 0;
+    double start = 0, duration = 0, prob = 0;
+    if (std::sscanf(line, "%u,%63[^,],%d,%d,%llu,%lf,%lf,%lf", &ctx, func, &peer, &tag,
+                    &bytes, &start, &duration, &prob) != 8) {
+      continue;  // header
+    }
+    CommEvent e;
+    e.kind = CommEvent::classify(func);
+    e.start_s = start;
+    e.duration_s = duration;
+    // Completion calls record the number of requests in the size column
+    e.requests = e.kind == CommEvent::kComplete ? static_cast<double>(bytes) : 0.0;
+    events.push_back(e);
+  }
+  std::fclose(f);
+  if (events.size() != calls) return false;
+  timing = CommRankTiming::summarize(events);
+  return true;
+}
+
+static bool load_comm_run(const std::string& dir, int num_ranks,
+                          SymbolResolver* resolver, bool call_sites,
+                          CommVolumeInput& input) {
+  input.num_procs = static_cast<size_t>(num_ranks);
+  std::map<std::pair<std::string, std::vector<std::string>>, CommContextRecord> merged;
+  for (int r = 0; r < num_ranks; ++r) {
+    const std::string base = dir + "/perflow_comm_rank_" + std::to_string(r);
+    LibraryMap lib_map;
+    {
+      LibraryMapImporter importer((base + ".libmap").c_str());
+      if (importer.importMap(lib_map, nullptr) != DataResult::kSuccess) {
+        std::cerr << "Warning: cannot read " << base << ".libmap; callers of "
+                  << "rank " << r << " stay unresolved\n";
+      }
+    }
+    std::ifstream in(base + ".ctx.txt");
+    if (!in) {
+      std::cerr << "Error: cannot read " << base << ".ctx.txt\n";
+      return false;
+    }
+    // Contexts of this rank that fall together after naming
+    std::set<std::pair<std::string, std::vector<std::string>>> seen;
+    std::string line;
+    while (std::getline(in, line)) {
+      if (line.empty() || line[0] == '#') continue;
+      std::istringstream fields(line);
+      // id func calls sampled est_calls final_prob halvings resets
+      // sampled_time_s est_time_s min_time_s max_time_s est_bytes depth frames...
+      std::string id, func, skip;
+      double calls = 0, est_time = 0, est_bytes = 0;
+      size_t depth = 0;
+      fields >> id >> func >> calls >> skip >> skip >> skip >> skip >> skip >>
+          skip >> est_time >> skip >> skip >> est_bytes >> depth;
+      if (!fields || func.empty()) continue;
+      std::vector<std::string> path;  // innermost caller first while reading
+      for (size_t i = 0; i < depth; ++i) {
+        std::string hex;
+        if (!(fields >> hex)) break;
+        const uintptr_t addr = static_cast<uintptr_t>(std::strtoull(hex.c_str(), nullptr, 16));
+        std::string name;
+        auto where = lib_map.resolve(addr);
+        if (where.has_value()) {
+          if (resolver != nullptr) {
+            name = resolver->resolve(where->first, where->second).function_name;
+          }
+          if (name.empty() || (call_sites && i == 0)) {
+            char offset[32];
+            std::snprintf(offset, sizeof(offset), "+0x%lx",
+                          static_cast<unsigned long>(where->second));
+            if (name.empty()) {
+              const size_t slash = where->first.find_last_of('/');
+              name = slash == std::string::npos ? where->first
+                                                : where->first.substr(slash + 1);
+            }
+            name += offset;
+          }
+        } else {
+          name = "[unresolved]";
+        }
+        path.push_back(name);
+      }
+      std::reverse(path.begin(), path.end());
+      // Drop the start-up frames above main
+      for (size_t i = 0; i < path.size(); ++i) {
+        if (path[i] == "main" || path[i].rfind("main+0x", 0) == 0) {
+          path.erase(path.begin(), path.begin() + static_cast<long>(i));
+          break;
+        }
+      }
+      auto key = std::make_pair(func, path);
+      CommContextRecord& rec = merged[key];
+      rec.function = func;
+      rec.path = path;
+      rec.calls += calls;
+      // Wait and test calls report the number of requests in this column
+      if (func.rfind("MPI_Wait", 0) != 0 && func.rfind("MPI_Test", 0) != 0) {
+        rec.bytes += est_bytes;
+      }
+      rec.time_s += est_time;
+      if (seen.insert(key).second) rec.procs += 1;
+    }
+  }
+  for (auto& kv : merged) input.records.push_back(std::move(kv.second));
+  return true;
+}
+
+static std::string format_volume(double v) {
+  char buf[48];
+  const double a = std::fabs(v);
+  if (a >= 1e9) std::snprintf(buf, sizeof(buf), "%.3fG", v / 1e9);
+  else if (a >= 1e6) std::snprintf(buf, sizeof(buf), "%.3fM", v / 1e6);
+  else if (a >= 1e4) std::snprintf(buf, sizeof(buf), "%.2fk", v / 1e3);
+  else if (a >= 100 || v == std::floor(v)) std::snprintf(buf, sizeof(buf), "%.0f", v);
+  else std::snprintf(buf, sizeof(buf), "%.2f", v);
+  return buf;
+}
+
+static void print_volume_line(const ComponentModel& cm, const ModellingResult& frame,
+                              const char* quantity) {
+  const PerformanceModel& m = cm.fit.best;
+  std::cout << "     " << quantity << "(P) = " << cm.formula << "   [拟合误差 "
+            << std::fixed << std::setprecision(1) << m.smape << "%, 交叉验证误差 "
+            << 100.0 * m.cv_rel_error << "%]\n          实测:";
+  for (size_t s = 0; s < cm.measured.size(); ++s) {
+    std::cout << "  P=" << static_cast<long long>(frame.procs[s]) << ": "
+              << format_volume(cm.measured[s]);
+    if (s >= frame.fit_points) std::cout << "*";
+  }
+  std::cout << "\n";
+  for (const ModelPrediction& pr : cm.holdout) {
+    std::cout << "          留出验证 P=" << static_cast<long long>(pr.procs)
+              << ": 预测 " << format_volume(pr.value) << " ["
+              << format_volume(pr.low) << ", " << format_volume(pr.high)
+              << "], 实测 " << format_volume(pr.actual) << ", 误差 "
+              << std::showpos << std::setprecision(1) << pr.error_pct
+              << std::noshowpos << "%\n";
+  }
+  std::cout << "          预测:";
+  for (const ModelPrediction& pr : cm.predictions) {
+    std::cout << "  P=" << static_cast<long long>(pr.procs) << ": "
+              << format_volume(pr.value) << " [" << format_volume(pr.low) << ", "
+              << format_volume(pr.high) << "]";
+  }
+  std::cout << "\n";
+}
+
+static void print_volume_entry(const CommVolumeEntry& e, const ModellingResult& frame) {
+  std::cout << "  " << (e.function.empty() ? "[全部通信]" : e.function);
+  if (!e.path.empty()) {
+    std::cout << "  <- ";
+    for (size_t i = 0; i < e.path.size(); ++i) {
+      std::cout << (i ? " > " : "") << e.path[i];
+    }
+  }
+  std::cout << "\n";
+  print_volume_line(e.calls, frame, "每进程调用次数 calls");
+  if (e.has_bytes) print_volume_line(e.bytes, frame, "每进程字节数 bytes");
+  std::cout << "          实测每进程时间(s):";
+  for (size_t s = 0; s < e.time_s.size(); ++s) {
+    std::cout << "  P=" << static_cast<long long>(frame.procs[s]) << ": "
+              << std::fixed << std::setprecision(3) << e.time_s[s];
+  }
+  std::cout << "\n          每次调用时间(us):";
+  for (size_t s = 0; s < e.time_s.size(); ++s) {
+    const double calls = e.calls.measured[s];
+    std::cout << "  P=" << static_cast<long long>(frame.procs[s]) << ": "
+              << std::setprecision(1) << (calls > 0 ? 1e6 * e.time_s[s] / calls : 0.0);
+  }
+  std::cout << "\n";
+  bool partial = false;
+  for (double share : e.proc_share) partial = partial || (share > 0 && share < 0.999);
+  if (partial) {
+    std::cout << "          出现该上下文的进程比例:";
+    for (size_t s = 0; s < e.proc_share.size(); ++s) {
+      std::cout << "  P=" << static_cast<long long>(frame.procs[s]) << ": "
+                << std::setprecision(2) << e.proc_share[s];
+    }
+    std::cout << "\n";
+  }
+}
+
+static void write_volume_entry_json(std::ofstream& out, const CommVolumeEntry& e,
+                                    const ModellingResult& frame, const char* indent) {
+  out << indent << "{\"function\": ";
+  write_json_string(out, e.function);
+  out << ", \"path\": [";
+  for (size_t i = 0; i < e.path.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_string(out, e.path[i]);
+  }
+  out << "], \"has_bytes\": " << (e.has_bytes ? "true" : "false") << ", \"time_s\": [";
+  for (size_t i = 0; i < e.time_s.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_number(out, e.time_s[i]);
+  }
+  out << "], \"proc_share\": [";
+  for (size_t i = 0; i < e.proc_share.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_number(out, e.proc_share[i], 4);
+  }
+  const std::string inner = std::string(indent) + "  ";
+  out << "],\n" << indent << " \"calls\":\n";
+  write_component_model_json(out, e.calls, frame, inner.c_str());
+  out << ",\n" << indent << " \"bytes\":\n";
+  write_component_model_json(out, e.bytes, frame, inner.c_str());
+  out << "}";
+}
+
+static bool export_comm_model_json(const CommVolumeResult& result,
+                                   const CommTimingResult& timing,
+                                   const std::string& filepath) {
+  std::ofstream out(filepath);
+  if (!out) return false;
+  const ModellingResult& frame = result.frame;
+  out << "{\n  \"quantity\": \"calls and bytes per process\",\n  \"procs\": [";
+  for (size_t i = 0; i < frame.procs.size(); ++i) {
+    out << (i ? ", " : "") << static_cast<long long>(frame.procs[i]);
+  }
+  out << "],\n  \"fit_points\": " << frame.fit_points << ",\n  \"predict_procs\": [";
+  for (size_t i = 0; i < frame.predict_procs.size(); ++i) {
+    out << (i ? ", " : "") << static_cast<long long>(frame.predict_procs[i]);
+  }
+  out << "],\n  \"total\":\n";
+  write_volume_entry_json(out, result.total, frame, "    ");
+  out << ",\n  \"functions\": [\n";
+  for (size_t i = 0; i < result.functions.size(); ++i) {
+    write_volume_entry_json(out, result.functions[i], frame, "    ");
+    out << (i + 1 < result.functions.size() ? ",\n" : "\n");
+  }
+  out << "  ],\n  \"contexts\": [\n";
+  for (size_t i = 0; i < result.contexts.size(); ++i) {
+    write_volume_entry_json(out, result.contexts[i], frame, "    ");
+    out << (i + 1 < result.contexts.size() ? ",\n" : "\n");
+  }
+  out << "  ],\n  \"timing\": {\"available\": " << (timing.available ? "true" : "false");
+  if (timing.available) {
+    out << ", \"seconds_per_call\": " << std::scientific << std::setprecision(6)
+        << timing.seconds_per_call << ", \"seconds_per_byte\": "
+        << timing.seconds_per_byte << std::fixed << ",\n    \"critical_rank\": [";
+    for (size_t i = 0; i < timing.critical_rank.size(); ++i) {
+      out << (i ? ", " : "") << timing.critical_rank[i];
+    }
+    out << "], \"waiting_max\": [";
+    for (size_t i = 0; i < timing.waiting_max.size(); ++i) {
+      if (i > 0) out << ", ";
+      write_json_number(out, timing.waiting_max[i]);
+    }
+    out << "], \"overlap_share\": [";
+    for (size_t i = 0; i < timing.overlap_share.size(); ++i) {
+      if (i > 0) out << ", ";
+      write_json_number(out, timing.overlap_share[i], 4);
+    }
+    out << "],\n";
+    const std::pair<const char*, const ComponentModel*> series[] = {
+        {"program", &timing.program},
+        {"program_from_volume", &timing.program_from_volume},
+        {"critical_computation", &timing.critical_computation},
+        {"mean_computation", &timing.mean_computation},
+        {"waiting", &timing.waiting},
+        {"communication", &timing.communication},
+        {"communication_from_volume", &timing.communication_from_volume},
+        {"window", &timing.window},
+        {"overlapped", &timing.overlapped},
+        {"blocked", &timing.blocked}};
+    const size_t count = sizeof(series) / sizeof(series[0]);
+    for (size_t i = 0; i < count; ++i) {
+      out << "    \"" << series[i].first << "\":\n";
+      write_component_model_json(out, *series[i].second, result.frame, "      ");
+      out << (i + 1 < count ? ",\n" : "\n");
+    }
+    out << "  ";
+  }
+  out << "}\n}\n";
+  return static_cast<bool>(out);
+}
+
+static int run_comm_volume_modelling(const std::vector<std::string>& data_dirs,
+                                     bool fast_mode, bool call_sites,
+                                     const char* json_dir,
+                                     const ModellingOptions& model_options,
+                                     size_t top_contexts) {
+  SymbolResolver resolver(SymbolResolver::Strategy::kAutoFallback, true);
+  std::vector<CommVolumeInput> inputs;
+  std::vector<CommTimingInput> timings;
+  bool timelines_complete = true;
+  std::cout << "--- Loading communication records ---\n";
+  for (const std::string& dir : data_dirs) {
+    const int num_ranks = detect_num_comm_ranks(dir.c_str());
+    if (num_ranks == 0) {
+      std::cerr << "Error: no perflow_comm_rank_*.ctx.txt files found in " << dir
+                << " (data of libperflow_mpi_comm_sampler.so is needed)\n";
+      return 1;
+    }
+    CommVolumeInput input;
+    if (!load_comm_run(dir, num_ranks, fast_mode ? nullptr : &resolver, call_sites,
+                       input)) {
+      return 1;
+    }
+    CommTimingInput timing;
+    timing.num_procs = static_cast<size_t>(num_ranks);
+    timing.ranks.resize(timing.num_procs);
+    bool complete = timelines_complete;
+    for (int r = 0; r < num_ranks && complete; ++r) {
+      complete = load_comm_timeline(dir + "/perflow_comm_rank_" + std::to_string(r),
+                                    timing.ranks[static_cast<size_t>(r)]);
+    }
+    timelines_complete = timelines_complete && complete;
+    std::cout << "  " << dir << ": " << num_ranks << " processes, "
+              << input.records.size() << " contexts"
+              << (complete ? ", complete time lines" : "") << "\n";
+    inputs.push_back(std::move(input));
+    timings.push_back(std::move(timing));
+  }
+
+  CommVolumeOptions options;
+  options.modelling = model_options;
+  const CommVolumeResult result = CommVolumeModeller::build(std::move(inputs), options);
+  if (!result.valid()) {
+    std::cerr << "Error: communication volume modelling needs runs at different "
+                 "process counts\n";
+    return 1;
+  }
+  const ModellingResult& frame = result.frame;
+  CommTimingResult timing;
+  if (timelines_complete) {
+    timing = CommVolumeModeller::build_timing(std::move(timings), result, options);
+  }
+
+  std::cout << "\n=== 通信量建模 (Communication volume models, 每进程调用次数与字节数) ===\n\n";
+  std::cout << "  用于拟合的规模: ";
+  for (size_t s = 0; s < frame.fit_points; ++s) {
+    std::cout << (s ? ", " : "") << static_cast<long long>(frame.procs[s]);
+  }
+  if (frame.fit_points < frame.procs.size()) {
+    std::cout << "   留出验证 (*): ";
+    for (size_t s = frame.fit_points; s < frame.procs.size(); ++s) {
+      std::cout << (s > frame.fit_points ? ", " : "")
+                << static_cast<long long>(frame.procs[s]);
+    }
+  }
+  std::cout << "\n  调用上下文 " << result.contexts.size() << " 个, 通信函数 "
+            << result.functions.size() << " 个\n\n";
+
+  print_volume_entry(result.total, frame);
+  std::cout << "\n  按通信函数:\n\n";
+  for (const CommVolumeEntry& e : result.functions) print_volume_entry(e, frame);
+  std::cout << "\n  按调用上下文 (前 " << std::min(top_contexts, result.contexts.size())
+            << " 个, 按字节数、调用次数排序):\n\n";
+  for (size_t i = 0; i < result.contexts.size() && i < top_contexts; ++i) {
+    print_volume_entry(result.contexts[i], frame);
+  }
+
+  if (frame.fit_points < frame.procs.size()) {
+    // Errors at the largest held-out scale over all contexts
+    std::vector<double> call_err, byte_err;
+    for (const CommVolumeEntry& e : result.contexts) {
+      if (!e.calls.holdout.empty() && e.calls.holdout.back().actual > 0) {
+        call_err.push_back(std::fabs(e.calls.holdout.back().error_pct));
+      }
+      if (e.has_bytes && !e.bytes.holdout.empty() && e.bytes.holdout.back().actual > 0) {
+        byte_err.push_back(std::fabs(e.bytes.holdout.back().error_pct));
+      }
+    }
+    auto summary = [](std::vector<double>& v, const char* what) {
+      if (v.empty()) return;
+      std::sort(v.begin(), v.end());
+      std::cout << "    " << what << ": " << v.size() << " 个上下文, 中位误差 "
+                << std::fixed << std::setprecision(2) << v[v.size() / 2]
+                << "%, 最大 " << v.back() << "%\n";
+    };
+    std::cout << "\n  留出验证汇总 (P=" << static_cast<long long>(frame.procs.back())
+              << ", 各调用上下文的 |误差|):\n";
+    summary(call_err, "调用次数");
+    summary(byte_err, "字节数");
+  }
+
+  if (timing.available) {
+    auto values = [&](const char* label, const std::vector<double>& v, int precision,
+                      double scale) {
+      std::cout << "     " << label;
+      for (size_t s = 0; s < v.size(); ++s) {
+        std::cout << "  P=" << static_cast<long long>(frame.procs[s]) << ": "
+                  << std::fixed << std::setprecision(precision) << scale * v[s];
+      }
+      std::cout << "\n";
+    };
+    std::cout << "\n=== 依赖 (每进程秒数; 程序时间 = 最慢进程的计算 + 不含等待的通信,"
+                 " 等待 = 最慢进程的计算 - 平均计算) ===\n\n";
+    print_model_line(timing.program, frame, "");
+    print_model_line(timing.critical_computation, frame, "");
+    print_model_line(timing.mean_computation, frame, "");
+    print_model_line(timing.waiting, frame, "");
+    print_model_line(timing.communication, frame, "");
+    std::cout << "  最慢的进程:";
+    for (size_t s = 0; s < timing.critical_rank.size(); ++s) {
+      std::cout << "  P=" << static_cast<long long>(frame.procs[s]) << ": rank "
+                << timing.critical_rank[s];
+    }
+    std::cout << "\n";
+    values("等待最久的进程等了(s):", timing.waiting_max, 3, 1.0);
+
+    std::cout << "\n=== 重叠 (非阻塞请求未完成期间, 每进程秒数) ===\n\n";
+    print_model_line(timing.window, frame, "");
+    print_model_line(timing.overlapped, frame, "");
+    print_model_line(timing.blocked, frame, "");
+    values("窗口内用于计算的比例(%):", timing.overlap_share, 1, 100.0);
+
+    std::cout << "\n=== 通信量换算成时间 (不含等待的通信 = a * 调用次数 + b * 字节数) ===\n\n";
+    std::cout << "     a = " << std::scientific << std::setprecision(3)
+              << timing.seconds_per_call << " s/次,  b = " << timing.seconds_per_byte
+              << " s/字节" << std::fixed << "\n";
+    print_model_line(timing.communication_from_volume, frame, "");
+    print_model_line(timing.program_from_volume, frame, "");
+  } else {
+    std::cout << "\n  (时间线不完整: 依赖、重叠和通信量换算时间需要全量记录,"
+                 " 采集时设 PERFLOW_COMM_ADAPTIVE=0 PERFLOW_COMM_INIT_PROB=1)\n";
+  }
+
+  if (json_dir != nullptr) {
+    const std::string path = std::string(json_dir) + "/comm_model.json";
+    if (export_comm_model_json(result, timing, path)) {
+      std::cout << "\n  JSON: " << path << "\n";
+    } else {
+      std::cerr << "Error: cannot write " << path << "\n";
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// ============================================================================
 // Main
 // ============================================================================
 
@@ -1878,6 +2362,9 @@ int main(int argc, char* argv[]) {
   double sampling_freq_hz = 1000.0;
   bool model_mode = false;
   ModellingOptions model_options;
+  bool comm_model_mode = false;
+  bool comm_call_sites = false;
+  size_t comm_top = 20;
 
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--fast") == 0) {
@@ -1889,6 +2376,13 @@ int main(int argc, char* argv[]) {
     } else if (std::strcmp(argv[i], "--model") == 0) {
       scalability_mode = true;
       model_mode = true;
+    } else if (std::strcmp(argv[i], "--comm-model") == 0) {
+      scalability_mode = true;  // data directories follow, one per process count
+      comm_model_mode = true;
+    } else if (std::strcmp(argv[i], "--call-sites") == 0) {
+      comm_call_sites = true;
+    } else if (std::strcmp(argv[i], "--top") == 0 && i + 1 < argc) {
+      comm_top = static_cast<size_t>(std::max(0, std::atoi(argv[++i])));
     } else if (std::strcmp(argv[i], "--predict") == 0 && i + 1 < argc) {
       std::stringstream list(argv[++i]);
       std::string item;
@@ -1917,6 +2411,18 @@ int main(int argc, char* argv[]) {
   int hw_threads = static_cast<int>(std::thread::hardware_concurrency());
   if (hw_threads <= 0) hw_threads = 4;
   int num_threads = std::min(hw_threads, 16);
+
+  if (comm_model_mode) {
+    if (scalability_dirs.size() < 3 + model_options.holdout) {
+      std::cerr << "Error: --comm-model needs at least three data directories "
+                   "(one per process count) besides the held-out ones\n";
+      return 1;
+    }
+    std::cout << "Mode: communication volume modelling, " << scalability_dirs.size()
+              << " runs\n\n";
+    return run_comm_volume_modelling(scalability_dirs, fast_mode, comm_call_sites,
+                                     json_dir, model_options, comm_top);
+  }
 
   if (scalability_mode) {
     if (scalability_dirs.size() < 2) {
@@ -2057,6 +2563,9 @@ int main(int argc, char* argv[]) {
             << "       " << (argc > 0 ? argv[0] : "perflow_post_analysis")
             << " --model <dir_P1> <dir_P2> <dir_P3> [...] [--weak|--strong]"
                " [--predict P1,P2] [--holdout N] [--json <out>]\n"
+            << "       " << argv[0]
+            << " --comm-model <dir_P1> <dir_P2> <dir_P3> [...] [--predict P1,P2]"
+               " [--holdout N] [--call-sites] [--top N] [--json <out>]\n"
             << "       " << argv[0]
             << " --scalability <dir_P1> <dir_P2> [...] [--weak|--strong]"
                " [--freq <Hz>] [--json <output_dir>]\n";
