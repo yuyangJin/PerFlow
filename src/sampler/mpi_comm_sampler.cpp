@@ -559,10 +559,9 @@ __attribute__((destructor)) void comm_sampler_destructor() {
 
 extern "C" {
 
-int MPI_Finalize(void) {
-  finalize_sampler();
-  return PMPI_Finalize();
-}
+/// Called by the MPI_Finalize wrapper in mpi_init_setup.cpp, before
+/// PMPI_Finalize: the last point where the rank and MPI itself are usable.
+void perflow_disarm_sampler() { finalize_sampler(); }
 
 // ---- Point-to-point --------------------------------------------------------
 
