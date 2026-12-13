@@ -31,6 +31,7 @@ add_executable(perflow_tests
     test_symbol_resolver.cpp
     test_offset_converter_symbol_resolution.cpp
     test_adaptive_sampling.cpp
+    test_adaptive_timer.cpp
 )
 
 target_link_libraries(perflow_tests

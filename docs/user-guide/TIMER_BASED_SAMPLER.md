@@ -232,6 +232,49 @@ export PERFLOW_OUTPUT_DIR=/path/to/output
 LD_PRELOAD=/path/to/libperflow_mpi_sampler_timer.so mpirun -n 4 ./your_app
 ```
 
+#### Adaptive rate control (optional)
+
+By default the timer fires at a fixed rate. Three independent options change
+that; all are off unless set.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PERFLOW_TIMER_JITTER` | `0` | Random jitter of every interval, as a fraction of the interval (`0.5` draws each interval from 0.5x to 1.5x). Keeps the sampler from running in step with a periodic program. |
+| `PERFLOW_TIMER_ADAPTIVE` | `0` | `1` halves the rate while the program stays in the same phase and returns to `PERFLOW_SAMPLING_FREQ` when a new phase starts. |
+| `PERFLOW_TIMER_WINDOW` | `200` | Samples per comparison window. |
+| `PERFLOW_TIMER_STABLE_N` | `2` | Consecutive similar windows before the rate is halved. |
+| `PERFLOW_TIMER_STABLE_DIST` | `0.25` | Largest distance (0..1) between a window and the current phase that counts as similar. |
+| `PERFLOW_TIMER_CHANGE_DIST` | `0.5` | Distance from which a window counts as a new phase. |
+| `PERFLOW_TIMER_MIN_FREQ` | base / 16 | Lowest rate adaptation may reach, in Hz. |
+| `PERFLOW_TIMER_NOVEL_N` | `8` | At a reduced rate, this many samples in a row from calling contexts new to the phase restore the full rate without waiting for the window. `0` turns this off. |
+| `PERFLOW_TIMER_OVERHEAD_BUDGET` | off | Target overhead in percent of run time (`1` = 1%). The cost of each sample is measured and the rate is capped so that cost x rate stays below the target. |
+| `PERFLOW_TIMER_SIGNAL_COST_NS` | `2000` | Per-sample cost outside the handler (signal delivery), added to the measured handler time. |
+| `PERFLOW_TIMER_LOG` | `0` | `1` adds one line per window to the statistics file. |
+| `PERFLOW_TIMER_SEED` | time, pid | Seed of the jitter. |
+
+The rate is always `PERFLOW_SAMPLING_FREQ / 2^k`. A sample taken at level `k`
+is stored with count `2^k`, so the counts in the `.pflw` files still mean
+"number of base intervals" and analysis needs no change.
+
+When any option is set, each rank also writes
+`perflow_mpi_rank_<N>.sampling.txt` with the samples taken, their weighted
+total, the number of halvings and resets, the measured cost per sample and the
+estimated overhead.
+
+```bash
+# Jitter + adaptive rate, and never more than 0.5% overhead
+export PERFLOW_SAMPLING_FREQ=1000
+export PERFLOW_TIMER_JITTER=0.5
+export PERFLOW_TIMER_ADAPTIVE=1
+export PERFLOW_TIMER_OVERHEAD_BUDGET=0.5
+LD_PRELOAD=/path/to/libperflow_mpi_sampler_timer.so mpirun -n 4 ./your_app
+```
+
+Limits: phases are told apart by the calling context of the samples, so two
+phases that spend their time in the same functions look like one; the budget
+covers the measured cost of taking samples, not indirect effects such as
+cache misses in the application.
+
 ### Hardware PMU Sampler
 
 ```bash
