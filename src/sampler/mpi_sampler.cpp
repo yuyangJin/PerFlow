@@ -77,8 +77,14 @@ static int g_event_set = PAPI_NULL;
 /// Sampling frequency (samples per second)
 static int g_sampling_frequency = kLocalDefaultSamplingFreq;
 
-/// Overflow threshold (cycles between samples)
+/// Overflow threshold (events between samples)
 static long long g_overflow_threshold = 0;
+
+/// Event whose overflow triggers a sample. Cycles sample time; instructions
+/// (PERFLOW_PAPI_EVENT=instructions) sample the amount of work, which does
+/// not depend on how fast the machine executes it.
+static int g_overflow_event = PAPI_TOT_CYC;
+static const char* g_overflow_event_name = "PAPI_TOT_CYC";
 
 /// Number of events actually added successfully
 static int g_events_added = 0;
@@ -306,6 +312,19 @@ static void initialize_sampler() {
     
     // Compute overflow threshold
     g_overflow_threshold = compute_overflow_threshold(g_sampling_frequency);
+
+    // PERFLOW_PAPI_EVENT=instructions samples every PERFLOW_PAPI_THRESHOLD
+    // instructions (default 10 million) instead of at a fixed rate in time
+    const char* event_env = std::getenv("PERFLOW_PAPI_EVENT");
+    if (event_env != nullptr && std::strcmp(event_env, "instructions") == 0) {
+        g_overflow_event = PAPI_TOT_INS;
+        g_overflow_event_name = "PAPI_TOT_INS";
+        g_overflow_threshold = 10000000;
+    }
+    const char* threshold_env = std::getenv("PERFLOW_PAPI_THRESHOLD");
+    if (threshold_env != nullptr && std::atoll(threshold_env) > 0) {
+        g_overflow_threshold = std::atoll(threshold_env);
+    }
     
     if (g_mpi_rank == 0) {
         fprintf(stderr, "[MPI Sampler] Initializing with frequency %d Hz (threshold: %lld cycles)\n",
@@ -338,9 +357,11 @@ static void initialize_sampler() {
     }
     
     // Add events to monitor - add them individually for better error handling
+    // The event whose overflow is sampled comes first: only the first
+    // kNumEvents entries are added.
     int events_to_add[] = {
-        PAPI_TOT_CYC,  // Total cycles (required for overflow)
-        PAPI_TOT_INS,  // Total instructions
+        g_overflow_event,
+        g_overflow_event == PAPI_TOT_CYC ? PAPI_TOT_INS : PAPI_TOT_CYC,
         PAPI_L1_DCM    // L1 data cache misses
     };
     
@@ -372,7 +393,7 @@ static void initialize_sampler() {
     }
     
     // Set up overflow handler for PAPI_TOT_CYC
-    retval = PAPI_overflow(g_event_set, PAPI_TOT_CYC, g_overflow_threshold, 0,
+    retval = PAPI_overflow(g_event_set, g_overflow_event, g_overflow_threshold, 0,
                            papi_overflow_handler);
     if (!check_papi(retval, PAPI_OK, "PAPI_overflow")) {
         PAPI_destroy_eventset(&g_event_set);
@@ -465,6 +486,19 @@ static void finalize_sampler() {
         std::snprintf(output_filename, sizeof(output_filename),
                       "perflow_mpi_rank_%d", g_mpi_rank);
         
+        // What one sample stands for, for the analysis
+        {
+            char event_path[600];
+            std::snprintf(event_path, sizeof(event_path), "%s/%s.event.txt",
+                          output_dir, output_filename);
+            FILE* event_file = std::fopen(event_path, "w");
+            if (event_file != nullptr) {
+                std::fprintf(event_file, "event %s\nthreshold %lld\n",
+                             g_overflow_event_name, g_overflow_threshold);
+                std::fclose(event_file);
+            }
+        }
+
         // Export data
         DataExporter exporter(output_dir, output_filename, false);
         DataResult result = exporter.exportData(*g_samples);
@@ -525,7 +559,7 @@ static void finalize_sampler() {
     }
     
     // Clean up PAPI
-    PAPI_overflow(g_event_set, PAPI_TOT_CYC, 0, 0, papi_overflow_handler);
+    PAPI_overflow(g_event_set, g_overflow_event, 0, 0, papi_overflow_handler);
     PAPI_destroy_eventset(&g_event_set);
     
     // Clean up sample storage
