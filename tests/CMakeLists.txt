@@ -30,6 +30,7 @@ add_executable(perflow_tests
     test_online_analysis_integration.cpp
     test_symbol_resolver.cpp
     test_offset_converter_symbol_resolution.cpp
+    test_scalability_analysis.cpp
 )
 
 target_link_libraries(perflow_tests

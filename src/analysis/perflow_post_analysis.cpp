@@ -6,12 +6,19 @@
 ///
 /// Usage:
 ///   perflow_post_analysis <data_directory> [--fast] [--json <output_dir>]
+///   perflow_post_analysis --scalability <dir_P1> <dir_P2> [<dir_P3> ...]
+///                         [--weak | --strong] [--freq <Hz>] [--fast]
+///                         [--json <output_dir>]
+///
+/// The second form compares runs of the same program at different process
+/// counts (one sample directory per run) and reports scalability bottlenecks.
 ///
 /// Outputs:
 ///   1. Top 20 hottest function stacks (function, file:line, library, time%)
 ///   2. Inter-process imbalance analysis
 ///   3. Computation vs communication breakdown
 ///   4. JSON data for web visualization (with --json)
+///   5. Scalability analysis across runs (with --scalability; scalability.json)
 
 #include <iostream>
 #include <iomanip>
@@ -41,6 +48,7 @@
 #include "analysis/symbol_resolver.h"
 #include "analysis/performance_tree.h"
 #include "analysis/tree_builder.h"
+#include "analysis/scalability_analysis.h"
 
 using namespace perflow::sampling;
 using namespace perflow::analysis;
@@ -1235,6 +1243,349 @@ static std::unique_ptr<PerformanceTree> build_tree_from_rankdata_parallel(
 }
 
 // ============================================================================
+// Scalability analysis across runs at different process counts
+// ============================================================================
+
+static void write_json_number(std::ofstream& out, double v, int precision = 6) {
+  if (std::isfinite(v)) {
+    out << std::fixed << std::setprecision(precision) << v;
+  } else {
+    out << "null";
+  }
+}
+
+template <typename T>
+static void write_json_array(std::ofstream& out, const std::vector<T>& values) {
+  out << "[";
+  for (size_t i = 0; i < values.size(); ++i) {
+    if (i > 0) out << ", ";
+    out << values[i];
+  }
+  out << "]";
+}
+
+static void write_scalability_node_json(std::ofstream& out,
+                                        const ScalabilityNode& node,
+                                        const ScalabilityResult& result,
+                                        int depth) {
+  std::string indent(static_cast<size_t>(depth) * 2 + 2, ' ');
+  out << indent << "{\"name\": ";
+  write_json_string(out, node.name);
+  out << ", \"library\": ";
+  write_json_string(out, node.library);
+  out << ", \"category\": \"" << (node.is_comm ? "communication" : "computation")
+      << "\"";
+  out << ", \"self_samples\": ";
+  write_json_array(out, node.self_samples);
+  out << ", \"total_samples\": ";
+  write_json_array(out, node.total_samples);
+  out << ", \"self_loss_s\": ";
+  write_json_number(out, node.self_loss_s);
+  out << ", \"total_loss_s\": ";
+  write_json_number(out, node.total_loss_s);
+  out << ", \"loss_pct\": ";
+  write_json_number(out, node.loss_pct, 4);
+  out << ", \"alpha\": ";
+  write_json_number(out, node.alpha, 4);
+  out << ", \"bottleneck\": " << (node.is_bottleneck ? "true" : "false");
+  out << ", \"children\": [";
+  if (!node.children.empty()) {
+    // Largest subtree at the largest scale first
+    std::vector<const ScalabilityNode*> sorted;
+    for (const auto& c : node.children) sorted.push_back(c.get());
+    std::sort(sorted.begin(), sorted.end(),
+              [](const ScalabilityNode* a, const ScalabilityNode* b) {
+                return a->total_samples.back() > b->total_samples.back();
+              });
+    out << "\n";
+    for (size_t i = 0; i < sorted.size(); ++i) {
+      write_scalability_node_json(out, *sorted[i], result, depth + 1);
+      if (i + 1 < sorted.size()) out << ",";
+      out << "\n";
+    }
+    out << indent;
+  }
+  out << "]}";
+}
+
+static bool export_scalability_json(const ScalabilityResult& result,
+                                    const std::vector<std::string>& data_dirs,
+                                    size_t max_ranked, const char* output_path) {
+  std::ofstream out(output_path);
+  if (!out.is_open()) {
+    std::cerr << "  Failed to open " << output_path << " for writing\n";
+    return false;
+  }
+  const bool weak = result.mode == ScalingMode::kWeak;
+
+  out << "{\n";
+  out << "  \"mode\": \"" << (weak ? "weak" : "strong") << "\",\n";
+  out << "  \"sampling_freq_hz\": ";
+  write_json_number(out, result.sampling_freq_hz, 2);
+  out << ",\n  \"ideal_alpha\": ";
+  write_json_number(out, result.ideal_alpha, 1);
+  out << ",\n  \"scales\": [\n";
+  for (size_t i = 0; i < result.scales.size(); ++i) {
+    const ScalePoint& sp = result.scales[i];
+    out << "    {\"procs\": " << sp.num_procs;
+    out << ", \"data_dir\": ";
+    write_json_string(out, i < data_dirs.size() ? data_dirs[i] : std::string());
+    out << ", \"total_samples\": " << sp.total_samples;
+    out << ", \"time_source\": \"" << (sp.time_measured ? "wall" : "samples")
+        << "\"";
+    out << ", \"seconds_per_sample\": ";
+    write_json_number(out, sp.seconds_per_sample, 9);
+    out << ", \"core_time_s\": ";
+    write_json_number(out, sp.core_time_s);
+    out << ", \"time_per_proc_s\": ";
+    write_json_number(out, sp.time_per_proc_s);
+    out << ", \"efficiency\": ";
+    write_json_number(out, sp.efficiency);
+    out << ", \"speedup\": ";
+    write_json_number(out, sp.speedup);
+    out << ", \"comm_pct\": ";
+    write_json_number(out, 100.0 * sp.comm_fraction, 4);
+    out << "}" << (i + 1 < result.scales.size() ? "," : "") << "\n";
+  }
+  out << "  ],\n";
+
+  out << "  \"summary\": {";
+  out << "\"base_procs\": " << result.scales.front().num_procs;
+  out << ", \"max_procs\": " << result.scales.back().num_procs;
+  out << ", \"efficiency\": ";
+  write_json_number(out, result.scales.back().efficiency);
+  out << ", \"total_loss_s\": ";
+  write_json_number(out, result.total_loss_s);
+  out << ", \"loss_pct\": ";
+  write_json_number(out, result.loss_pct, 4);
+  out << ", \"comm_loss_s\": ";
+  write_json_number(out, result.comm_loss_s);
+  out << ", \"comp_loss_s\": ";
+  write_json_number(out, result.comp_loss_s);
+  out << ", \"num_bottlenecks\": " << result.bottlenecks.size();
+  out << "},\n";
+
+  out << "  \"bottlenecks\": [\n";
+  const size_t count = std::min(max_ranked, result.ranked.size());
+  for (size_t i = 0; i < count; ++i) {
+    const ScalabilityNode& node = *result.ranked[i];
+    out << "    {\"rank\": " << (i + 1) << ", \"name\": ";
+    write_json_string(out, node.name);
+    out << ", \"library\": ";
+    write_json_string(out, node.library);
+    out << ", \"category\": \""
+        << (node.is_comm ? "communication" : "computation") << "\"";
+    out << ", \"significant\": " << (node.is_bottleneck ? "true" : "false");
+    out << ", \"path\": [";
+    auto path = node.path();
+    for (size_t j = 0; j < path.size(); ++j) {
+      if (j > 0) out << ", ";
+      write_json_string(out, path[j]->name);
+    }
+    out << "], \"self_samples\": ";
+    write_json_array(out, node.self_samples);
+    out << ", \"time_per_proc_s\": [";
+    for (size_t j = 0; j < result.scales.size(); ++j) {
+      if (j > 0) out << ", ";
+      write_json_number(out, static_cast<double>(node.self_samples[j]) *
+                                 result.scales[j].seconds_per_sample /
+                                 static_cast<double>(result.scales[j].num_procs));
+    }
+    out << "], \"loss_s\": ";
+    write_json_number(out, node.self_loss_s);
+    out << ", \"loss_pct\": ";
+    write_json_number(out, node.loss_pct, 4);
+    out << ", \"loss_share\": ";
+    write_json_number(out, node.loss_share, 4);
+    out << ", \"z_score\": ";
+    write_json_number(out, node.z_score, 2);
+    out << ", \"alpha\": ";
+    write_json_number(out, node.alpha, 4);
+    out << "}" << (i + 1 < count ? "," : "") << "\n";
+  }
+  out << "  ],\n";
+
+  out << "  \"tree\":\n";
+  write_scalability_node_json(out, *result.root, result, 0);
+  out << "\n}\n";
+  return true;
+}
+
+static void print_scalability_report(const ScalabilityResult& result,
+                                     size_t top_n) {
+  const bool weak = result.mode == ScalingMode::kWeak;
+  std::cout << "\n=== 可扩展性分析 (Scalability, "
+            << (weak ? "弱扩展 weak" : "强扩展 strong") << " scaling) ===\n\n";
+
+  bool all_measured = true;
+  for (const ScalePoint& sp : result.scales) all_measured &= sp.time_measured;
+  std::cout << "  时间来源: "
+            << (all_measured ? "实测墙钟时间 (按采样数分摊)"
+                             : "采样数 / 采样频率 (缺少 .meta 文件)")
+            << "\n\n";
+  std::cout << "  进程数   每进程时间(s)   总核时(s)   并行效率   通信占比\n";
+  for (const ScalePoint& sp : result.scales) {
+    std::cout << "  " << std::setw(6) << sp.num_procs << "   " << std::fixed
+              << std::setprecision(3) << std::setw(13) << sp.time_per_proc_s
+              << "   " << std::setw(9) << sp.core_time_s << "   "
+              << std::setprecision(1) << std::setw(7) << 100.0 * sp.efficiency
+              << "%   " << std::setw(7) << 100.0 * sp.comm_fraction << "%\n";
+  }
+
+  const ScalePoint& base = result.scales.front();
+  const ScalePoint& large = result.scales.back();
+  std::cout << "\n  " << base.num_procs << " -> " << large.num_procs
+            << " 进程: 损失 " << std::setprecision(3) << result.total_loss_s
+            << " 核秒 (占 " << large.num_procs << " 进程运行时间的 "
+            << std::setprecision(1) << result.loss_pct << "%)\n";
+  if (result.total_loss_s > 0) {
+    std::cout << "    其中通信: " << std::setprecision(3) << result.comm_loss_s
+              << " 核秒 (" << std::setprecision(1)
+              << 100.0 * result.comm_loss_s / result.total_loss_s
+              << "%), 计算: " << std::setprecision(3) << result.comp_loss_s
+              << " 核秒 (" << std::setprecision(1)
+              << 100.0 * result.comp_loss_s / result.total_loss_s << "%)\n";
+  }
+
+  if (result.bottlenecks.empty()) {
+    std::cout << "\n  未发现显著的可扩展性瓶颈。\n";
+    return;
+  }
+
+  std::cout << "\n  可扩展性瓶颈 (按损失降序, 共 " << result.bottlenecks.size()
+            << " 个, 显示前 " << std::min(top_n, result.bottlenecks.size())
+            << " 个):\n";
+  for (size_t i = 0; i < result.bottlenecks.size() && i < top_n; ++i) {
+    const ScalabilityNode& node = *result.bottlenecks[i];
+    std::cout << "\n  #" << (i + 1) << " " << node.name << "  ["
+              << (node.is_comm ? "通信" : "计算") << "]\n";
+    std::cout << "     损失 " << std::setprecision(3) << node.self_loss_s
+              << " 核秒, 占总损失 " << std::setprecision(1) << node.loss_share
+              << "%, 占运行时间 " << std::setprecision(2) << node.loss_pct << "%";
+    if (std::isfinite(node.alpha)) {
+      std::cout << ", 增长指数 alpha=" << std::setprecision(2) << node.alpha
+                << " (理想 " << std::setprecision(0) << result.ideal_alpha << ")";
+    }
+    std::cout << "\n     每进程时间(s):";
+    for (size_t s = 0; s < result.scales.size(); ++s) {
+      std::cout << "  P=" << result.scales[s].num_procs << ": "
+                << std::setprecision(3)
+                << static_cast<double>(node.self_samples[s]) *
+                       result.scales[s].seconds_per_sample /
+                       static_cast<double>(result.scales[s].num_procs);
+    }
+    std::cout << "\n     调用路径: ";
+    auto path = node.path();
+    for (size_t j = 0; j < path.size(); ++j) {
+      if (j > 0) std::cout << " -> ";
+      std::cout << path[j]->name;
+    }
+    std::cout << "\n";
+  }
+}
+
+/// Sum of the measured wall time of the sampled region over all ranks of a
+/// run (from perflow_mpi_rank_N.meta); 0 if any rank has no metadata.
+static double read_measured_core_time(const std::string& dir, int num_ranks) {
+  double total = 0.0;
+  for (int r = 0; r < num_ranks; ++r) {
+    char path[512];
+    std::snprintf(path, sizeof(path), "%s/perflow_mpi_rank_%d.meta", dir.c_str(), r);
+    std::ifstream in(path);
+    if (!in.is_open()) return 0.0;
+    std::string line;
+    double elapsed = 0.0;
+    while (std::getline(in, line)) {
+      if (line.rfind("sampled_region_s=", 0) == 0) {
+        elapsed = std::atof(line.c_str() + std::strlen("sampled_region_s="));
+      }
+    }
+    if (!(elapsed > 0.0)) return 0.0;
+    total += elapsed;
+  }
+  return total;
+}
+
+static int run_scalability_analysis(const std::vector<std::string>& data_dirs,
+                                    ScalingMode mode, double sampling_freq_hz,
+                                    bool fast_mode, const char* json_dir,
+                                    int num_threads) {
+  struct Run {
+    std::string dir;
+    int num_ranks = 0;
+    double core_time_s = 0.0;
+    std::unique_ptr<PerformanceTree> tree;
+  };
+  std::vector<Run> runs;
+
+  auto resolver = std::make_shared<SymbolResolver>(
+      SymbolResolver::Strategy::kAutoFallback, true);
+
+  std::cout << "--- Loading runs ---\n";
+  for (const std::string& dir : data_dirs) {
+    Run run;
+    run.dir = dir;
+    run.num_ranks = detect_num_ranks(dir.c_str());
+    if (run.num_ranks == 0) {
+      std::cerr << "Error: no perflow_mpi_rank_*.pflw files found in " << dir
+                << "\n";
+      return 1;
+    }
+    // The raw samples of a run are only needed until its tree is built
+    std::vector<RankData> all_data =
+        load_all_ranks_parallel(dir.c_str(), run.num_ranks, num_threads);
+    OffsetConverter converter(fast_mode ? nullptr : resolver);
+    for (const auto& rd : all_data) {
+      if (rd.valid) converter.add_map_snapshot(rd.rank, rd.lib_map);
+    }
+    run.tree = build_tree_from_rankdata_parallel(
+        all_data, converter, static_cast<size_t>(num_threads),
+        1e6 / sampling_freq_hz);
+    run.core_time_s = read_measured_core_time(dir, run.num_ranks);
+    std::cout << "  " << dir << ": " << run.num_ranks << " rank(s), "
+              << run.tree->total_samples() << " samples";
+    if (run.core_time_s > 0) {
+      std::cout << ", measured " << std::fixed << std::setprecision(3)
+                << run.core_time_s / run.num_ranks << " s per rank";
+    }
+    std::cout << "\n";
+    runs.push_back(std::move(run));
+  }
+
+  std::sort(runs.begin(), runs.end(),
+            [](const Run& a, const Run& b) { return a.num_ranks < b.num_ranks; });
+
+  std::vector<ScaleInput> inputs;
+  std::vector<std::string> sorted_dirs;
+  for (const Run& run : runs) {
+    inputs.push_back({run.tree.get(), static_cast<size_t>(run.num_ranks),
+                      run.core_time_s});
+    sorted_dirs.push_back(run.dir);
+  }
+
+  ScalabilityOptions options;
+  options.mode = mode;
+  options.sampling_freq_hz = sampling_freq_hz;
+  ScalabilityResult result = ScalabilityAnalyzer::analyze(inputs, options);
+  if (result.scales.empty()) {
+    std::cerr << "Error: scalability analysis needs at least two runs with "
+                 "different process counts\n";
+    return 1;
+  }
+
+  print_scalability_report(result, 10);
+
+  if (json_dir) {
+    char path[512];
+    std::snprintf(path, sizeof(path), "%s/scalability.json", json_dir);
+    if (export_scalability_json(result, sorted_dirs, 50, path)) {
+      std::cout << "\n  Scalability: " << path << "\n";
+    }
+  }
+  return 0;
+}
+
+// ============================================================================
 // Main
 // ============================================================================
 
@@ -1247,19 +1598,54 @@ int main(int argc, char* argv[]) {
   bool fast_mode = false;
   const char* json_dir = nullptr;
 
+  std::vector<std::string> scalability_dirs;
+  bool scalability_mode = false;
+  ScalingMode scaling_mode = ScalingMode::kWeak;
+  double sampling_freq_hz = 1000.0;
+
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--fast") == 0) {
       fast_mode = true;
     } else if (std::strcmp(argv[i], "--json") == 0 && i + 1 < argc) {
       json_dir = argv[++i];
+    } else if (std::strcmp(argv[i], "--scalability") == 0) {
+      scalability_mode = true;
+    } else if (std::strcmp(argv[i], "--weak") == 0) {
+      scaling_mode = ScalingMode::kWeak;
+    } else if (std::strcmp(argv[i], "--strong") == 0) {
+      scaling_mode = ScalingMode::kStrong;
+    } else if (std::strcmp(argv[i], "--freq") == 0 && i + 1 < argc) {
+      sampling_freq_hz = std::atof(argv[++i]);
+      if (!(sampling_freq_hz > 0)) sampling_freq_hz = 1000.0;
     } else if (argv[i][0] != '-') {
-      data_dir = argv[i];
+      if (scalability_mode) {
+        scalability_dirs.emplace_back(argv[i]);
+      } else {
+        data_dir = argv[i];
+      }
     }
   }
 
   int hw_threads = static_cast<int>(std::thread::hardware_concurrency());
   if (hw_threads <= 0) hw_threads = 4;
   int num_threads = std::min(hw_threads, 16);
+
+  if (scalability_mode) {
+    if (scalability_dirs.size() < 2) {
+      std::cerr << "Error: --scalability needs at least two data directories "
+                   "(one per process count)\n";
+      return 1;
+    }
+    std::cout << "Mode: scalability ("
+              << (scaling_mode == ScalingMode::kWeak ? "weak" : "strong")
+              << " scaling), " << scalability_dirs.size() << " runs, "
+              << sampling_freq_hz << " Hz\n";
+    if (json_dir) std::cout << "JSON output: " << json_dir << "\n";
+    std::cout << "Threads: " << num_threads << "\n\n";
+    return run_scalability_analysis(scalability_dirs, scaling_mode,
+                                    sampling_freq_hz, fast_mode, json_dir,
+                                    num_threads);
+  }
 
   std::cout << "Data directory: " << data_dir << "\n";
   if (fast_mode) std::cout << "Mode: fast (skip symbol resolution)\n";
@@ -1372,6 +1758,9 @@ int main(int argc, char* argv[]) {
             << total_sec << "s\n";
 
   std::cout << "\nUsage: " << (argc > 0 ? argv[0] : "perflow_post_analysis")
-            << " <data_dir> [--fast] [--json <output_dir>]\n";
+            << " <data_dir> [--fast] [--json <output_dir>]\n"
+            << "       " << (argc > 0 ? argv[0] : "perflow_post_analysis")
+            << " --scalability <dir_P1> <dir_P2> [...] [--weak|--strong]"
+               " [--freq <Hz>] [--json <output_dir>]\n";
   return 0;
 }

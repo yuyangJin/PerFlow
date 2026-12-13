@@ -76,6 +76,22 @@
       .pill{display:inline-flex; gap:6px; align-items:center; padding:3px 8px; border-radius:999px; border:1px solid rgba(33,48,71,.8); background:rgba(15,21,33,.55); font-size:11px; color:var(--muted);}
       .pill b{color:var(--fg); font-weight:600;}
       .err{color:var(--danger); font-family:var(--mono); font-size:12px; white-space:pre-wrap;}
+      .scal-grid{display:grid; grid-template-columns:minmax(320px, 460px) 1fr; gap:14px; align-items:start;}
+      @media (max-width: 980px){ .scal-grid{grid-template-columns:1fr;} }
+      .scal-box{background:rgba(15,21,33,.65); border-radius:10px; padding:12px;}
+      .scal-box h3{margin:0 0 8px; font-size:12px; color:#cfe6ff; font-weight:600;}
+      .scal-table{width:100%; border-collapse:collapse; font-family:var(--mono); font-size:12px;}
+      .scal-table th{color:var(--muted); font-weight:500; text-align:right; padding:4px 8px; border-bottom:1px solid var(--line); white-space:nowrap;}
+      .scal-table td{text-align:right; padding:5px 8px; border-bottom:1px solid rgba(33,48,71,.5); white-space:nowrap; vertical-align:top;}
+      .scal-table th.l, .scal-table td.l{text-align:left;}
+      .scal-table td.fn-cell{white-space:normal; max-width:520px;}
+      .scal-fn{color:var(--accent); word-break:break-all;}
+      .scal-path{color:var(--muted); font-size:11px; margin-top:3px; word-break:break-all;}
+      .scal-insig td{opacity:.55;}
+      .tag{display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid;}
+      .tag-comm{color:#fb7185; border-color:rgba(251,113,133,.5); background:rgba(251,113,133,.08);}
+      .tag-comp{color:#6ee7ff; border-color:rgba(110,231,255,.45); background:rgba(110,231,255,.07);}
+      .share-bar{display:inline-block; height:8px; border-radius:4px; vertical-align:middle; margin-right:6px;}
       a{color:var(--accent); text-decoration:none;}
       a:hover{text-decoration:underline;}
 
@@ -209,7 +225,8 @@
         <div class="title">
           <h1>PerFlow Call Tree Viewer</h1>
           <p>
-            读取 <code>calltree.json</code>（必需）；可选 <code>node_imbalance.json</code> 与 calltree 配合在下方生成各进程占比柱状图。
+            读取 <code>calltree.json</code>（必需）；可选 <code>node_imbalance.json</code> 与 calltree 配合在下方生成各进程占比柱状图；
+            可选 <code>scalability.json</code>（多个进程规模的对比）用于可扩展性分析。
             建议用本地静态服务器打开（例如 <code>python3 -m http.server</code>），避免跨域限制。
           </p>
         </div>
@@ -224,6 +241,10 @@
           <div>
             <label>node_imbalance.json（可选）</label><br />
             <input id="nodeImbalanceFile" type="file" accept=".json" />
+          </div>
+          <div>
+            <label>scalability.json（可选）</label><br />
+            <input id="scalabilityFile" type="file" accept=".json" />
           </div>
           <div>
             <label>展开深度上限</label><br />
@@ -305,6 +326,43 @@
           </div>
         </div>
       </div>
+
+      <div class="panel card" style="margin-top:14px;">
+        <h2>可扩展性分析（可选）</h2>
+        <p style="color:var(--muted); font-size:12px; margin:0 0 10px;">
+          加载 <code>perflow_post_analysis --scalability &lt;目录1&gt; &lt;目录2&gt; … --json</code> 导出的 <code>scalability.json</code>：
+          对比同一程序在不同进程数下的采样结果，按调用路径给出相对理想扩展多花的核时（损失），损失之和等于整个程序的效率损失。
+        </p>
+        <div id="scalErr" class="err"></div>
+        <div id="scalMeta" class="stats"></div>
+        <div id="scalBody" style="display:none; margin-top:10px;">
+          <div class="scal-grid">
+            <div class="scal-box">
+              <h3>各规模概览</h3>
+              <canvas id="scalChart" width="440" height="230" style="width:100%; height:auto;"></canvas>
+              <div class="legend">
+                <span class="legend-item"><span class="swatch" style="background:#6ee7ff;"></span>计算</span>
+                <span class="legend-item"><span class="swatch" style="background:#fb7185;"></span>通信</span>
+                <span class="legend-item"><span class="swatch" style="background:#fbbf24;"></span>并行效率</span>
+                <span class="legend-item" id="scalIdealLegend"></span>
+              </div>
+              <table class="scal-table" id="scalScaleTable" style="margin-top:10px;"></table>
+            </div>
+            <div class="scal-box">
+              <h3>可扩展性瓶颈（按损失降序）</h3>
+              <div class="row" style="margin-bottom:8px;">
+                <label><input type="checkbox" id="scalShowAll" /> 同时显示未达显著性阈值的条目</label>
+              </div>
+              <div style="overflow-x:auto;">
+                <table class="scal-table" id="scalBottleneckTable"></table>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="scalHint" style="color:var(--muted); font-size:12px; text-align:center; padding:18px 8px 8px;">
+          尚未加载 scalability.json。
+        </div>
+      </div>
     </div>
 
     <script>
@@ -314,6 +372,7 @@
       const state = {
         calltree: null,
         nodeImbalance: null,
+        scalability: null,
         expanded: new Set(),
         expandAll: false,
         selectedNodeKey: null,
@@ -974,6 +1033,201 @@
         flySubpanelGhostThenAdd(tgt.el, fusedSegments, 'fused');
       }
 
+      // ---------------------------------------------------------------------
+      // Scalability panel (scalability.json)
+      // ---------------------------------------------------------------------
+
+      function el(tag, cls, text){
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text != null) e.textContent = text;
+        return e;
+      }
+      function fmtNum(x, digits){
+        return (typeof x === 'number' && isFinite(x)) ? x.toFixed(digits) : '–';
+      }
+
+      function drawScalabilityChart(canvas, sc){
+        const dpr = window.devicePixelRatio || 1;
+        const cssW = canvas.clientWidth || 440;
+        const cssH = Math.round(cssW * 230 / 440);
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cssW, cssH);
+
+        const scales = sc.scales || [];
+        if (!scales.length) return;
+        const padL = 44, padR = 44, padT = 14, padB = 34;
+        const w = cssW - padL - padR, h = cssH - padT - padB;
+        const maxT = Math.max(...scales.map(s => s.time_per_proc_s || 0)) * 1.12 || 1;
+        const yT = (v) => padT + h - (v / maxT) * h;
+        const yE = (v) => padT + h - Math.max(0, Math.min(1.1, v)) / 1.1 * h;
+
+        ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
+        ctx.strokeStyle = 'rgba(33,48,71,.9)';
+        ctx.fillStyle = '#8aa0b6';
+        ctx.lineWidth = 1;
+        // Left axis: seconds per process; right axis: efficiency
+        for (let i = 0; i <= 4; i++){
+          const v = maxT * i / 4;
+          const y = yT(v);
+          ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + w, y); ctx.stroke();
+          ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+          ctx.fillText(v.toFixed(v < 10 ? 1 : 0) + 's', padL - 6, y);
+        }
+        ctx.textAlign = 'left';
+        for (const e of [0, 0.5, 1.0]){
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(Math.round(e * 100) + '%', padL + w + 6, yE(e));
+        }
+
+        const slot = w / scales.length;
+        const barW = Math.min(46, slot * 0.5);
+        const pts = [];
+        scales.forEach((s, i) => {
+          const cx = padL + slot * (i + 0.5);
+          const t = s.time_per_proc_s || 0;
+          const comm = t * (s.comm_pct || 0) / 100;
+          const comp = t - comm;
+          ctx.fillStyle = '#6ee7ff';
+          ctx.fillRect(cx - barW / 2, yT(comp), barW, yT(0) - yT(comp));
+          ctx.fillStyle = '#fb7185';
+          ctx.fillRect(cx - barW / 2, yT(t), barW, yT(comp) - yT(t));
+          ctx.fillStyle = '#e7f0ff';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+          ctx.fillText('P=' + s.procs, cx, padT + h + 6);
+          pts.push([cx, yE(s.efficiency || 0)]);
+        });
+        ctx.fillStyle = '#8aa0b6';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        ctx.fillText('每进程时间（柱）/ 并行效率（线）', padL + w / 2, padT + h + 20);
+
+        // Ideal efficiency line and measured efficiency
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = 'rgba(251,191,36,.45)';
+        ctx.beginPath(); ctx.moveTo(padL, yE(1)); ctx.lineTo(padL + w, yE(1)); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => { if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+        ctx.stroke();
+        ctx.fillStyle = '#fbbf24';
+        for (const [x, y] of pts){ ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill(); }
+      }
+
+      function renderScalability(){
+        const sc = state.scalability;
+        const ok = sc && Array.isArray(sc.scales) && sc.scales.length >= 2;
+        $('scalBody').style.display = ok ? '' : 'none';
+        $('scalHint').style.display = ok ? 'none' : '';
+        $('scalMeta').textContent = '';
+        if (!ok){
+          if (sc) $('scalErr').textContent = 'scalability.json 格式不符：需要至少两个规模的 scales。';
+          return;
+        }
+
+        const sum = sc.summary || {};
+        const weak = sc.mode === 'weak';
+        const totalLoss = sum.total_loss_s || 0;
+        const commShare = totalLoss > 0 ? 100 * (sum.comm_loss_s || 0) / totalLoss : 0;
+        const measured = sc.scales.every(s => s.time_source === 'wall');
+        const pills = [
+          ['模式', weak ? '弱扩展（每进程规模固定）' : '强扩展（总规模固定）'],
+          ['规模', sc.scales.map(s => s.procs).join(' → ') + ' 进程'],
+          ['并行效率', fmtNum(100 * (sum.efficiency || 0), 1) + '%'],
+          ['损失', fmtNum(totalLoss, 2) + ' 核秒（占 ' + fmtNum(sum.loss_pct, 1) + '%）'],
+          ['损失构成', totalLoss > 0 ? ('通信 ' + fmtNum(commShare, 1) + '% / 计算 ' + fmtNum(100 - commShare, 1) + '%') : '–'],
+          ['显著瓶颈', String(sum.num_bottlenecks ?? 0) + ' 个'],
+          ['时间来源', measured ? '实测墙钟时间' : '采样数 ÷ 采样频率']
+        ];
+        const meta = $('scalMeta');
+        for (const [k, v] of pills){
+          const p = el('span', 'pill');
+          p.appendChild(el('b', null, k));
+          p.appendChild(document.createTextNode(' ' + v));
+          meta.appendChild(p);
+          meta.appendChild(document.createTextNode(' '));
+        }
+        $('scalIdealLegend').textContent = '虚线：理想效率 100%';
+
+        drawScalabilityChart($('scalChart'), sc);
+
+        // Per-scale table
+        const st = $('scalScaleTable');
+        st.textContent = '';
+        const sh = el('tr');
+        for (const [t, cls] of [['进程数', 'l'], ['每进程时间', ''], ['总核时', ''], ['并行效率', ''], ['通信占比', '']]){
+          sh.appendChild(el('th', cls, t));
+        }
+        st.appendChild(sh);
+        for (const s of sc.scales){
+          const tr = el('tr');
+          tr.appendChild(el('td', 'l', String(s.procs)));
+          tr.appendChild(el('td', '', fmtNum(s.time_per_proc_s, 3) + ' s'));
+          tr.appendChild(el('td', '', fmtNum(s.core_time_s, 1) + ' s'));
+          tr.appendChild(el('td', '', fmtNum(100 * s.efficiency, 1) + '%'));
+          tr.appendChild(el('td', '', fmtNum(s.comm_pct, 1) + '%'));
+          st.appendChild(tr);
+        }
+
+        // Bottleneck table
+        const showAll = $('scalShowAll').checked;
+        const rows = (sc.bottlenecks || []).filter(b => showAll || b.significant);
+        const bt = $('scalBottleneckTable');
+        bt.textContent = '';
+        const bh = el('tr');
+        const heads = [['#', ''], ['函数 / 调用路径', 'l'], ['类别', 'l'], ['占总损失', 'l'], ['损失(核秒)', '']];
+        for (const s of sc.scales) heads.push(['P=' + s.procs + ' 每进程(s)', '']);
+        heads.push(['增长指数 α', '']);
+        for (const [t, cls] of heads) bh.appendChild(el('th', cls, t));
+        bt.appendChild(bh);
+
+        if (!rows.length){
+          const tr = el('tr');
+          const td = el('td', 'l', '未发现显著的可扩展性瓶颈。');
+          td.colSpan = heads.length;
+          tr.appendChild(td);
+          bt.appendChild(tr);
+          return;
+        }
+        const maxShare = Math.max(...rows.map(b => b.loss_share || 0), 1);
+        for (const b of rows){
+          const tr = el('tr', b.significant ? '' : 'scal-insig');
+          tr.appendChild(el('td', '', String(b.rank)));
+
+          const fn = el('td', 'l fn-cell');
+          fn.appendChild(el('div', 'scal-fn', b.name));
+          const path = (b.path || []).slice(0, -1);
+          // The frames before main are the same for every row
+          const mainIdx = path.lastIndexOf('main');
+          const shown = mainIdx >= 0 ? path.slice(mainIdx) : path;
+          if (shown.length) fn.appendChild(el('div', 'scal-path', '调用自 ' + shown.join(' → ')));
+          tr.appendChild(fn);
+
+          const cat = el('td', 'l');
+          const comm = b.category === 'communication';
+          cat.appendChild(el('span', 'tag ' + (comm ? 'tag-comm' : 'tag-comp'), comm ? '通信' : '计算'));
+          tr.appendChild(cat);
+
+          const share = el('td', 'l');
+          const bar = el('span', 'share-bar');
+          bar.style.width = Math.max(2, Math.round(90 * (b.loss_share || 0) / maxShare)) + 'px';
+          bar.style.background = comm ? '#fb7185' : '#6ee7ff';
+          share.appendChild(bar);
+          share.appendChild(document.createTextNode(fmtNum(b.loss_share, 1) + '%'));
+          tr.appendChild(share);
+
+          tr.appendChild(el('td', '', fmtNum(b.loss_s, 2)));
+          (b.time_per_proc_s || []).forEach(t => tr.appendChild(el('td', '', fmtNum(t, 3))));
+          const alpha = el('td', '', fmtNum(b.alpha, 2));
+          alpha.title = '每进程时间 ∝ P^α；理想值 ' + fmtNum(sc.ideal_alpha, 0);
+          tr.appendChild(alpha);
+          bt.appendChild(tr);
+        }
+      }
+
       async function loadFromInputs(){
         state.calltree = null;
         state.nodeImbalance = null;
@@ -996,6 +1250,14 @@
         }catch(e){
           $('imbalanceErr').textContent = 'node_imbalance.json 解析失败: ' + (e?.message || String(e));
         }
+        state.scalability = null;
+        $('scalErr').textContent = '';
+        const scalabilityFile = $('scalabilityFile').files?.[0];
+        try{
+          if (scalabilityFile) state.scalability = await readJsonFromFile(scalabilityFile);
+        }catch(e){
+          $('scalErr').textContent = 'scalability.json 解析失败: ' + (e?.message || String(e));
+        }
       }
 
       async function loadFromJsonOut(){
@@ -1009,26 +1271,33 @@
         $('imbalanceErr').textContent = '';
         const base = 'json_out';
         try {
-          const [ct, ni] = await Promise.all([
+          const [ct, ni, sc] = await Promise.all([
             fetch(base + '/calltree.json').then(r => r.ok ? r.json() : null).catch(() => null),
-            fetch(base + '/node_imbalance.json').then(r => r.ok ? r.json() : null).catch(() => null)
+            fetch(base + '/node_imbalance.json').then(r => r.ok ? r.json() : null).catch(() => null),
+            fetch(base + '/scalability.json').then(r => r.ok ? r.json() : null).catch(() => null)
           ]);
           state.calltree = ct;
           state.nodeImbalance = ni;
+          state.scalability = sc;
         } catch (e) {
           console.error('loadFromJsonOut:', e);
         }
+        $('scalErr').textContent = '';
         renderTree();
+        renderScalability();
       }
 
       $('renderBtn').onclick = async () => {
         flashClick($('renderBtn'));
         await loadFromInputs();
         renderTree();
+        renderScalability();
       };
       $('loadJsonOutBtn').onclick = () => { flashClick($('loadJsonOutBtn')); loadFromJsonOut(); };
       $('expandAllBtn').onclick = () => { flashClick($('expandAllBtn')); state.expandAll = true; renderTree(); };
       $('collapseAllBtn').onclick = () => { flashClick($('collapseAllBtn')); state.expandAll = false; state.expanded.clear(); renderTree(); };
+
+      $('scalShowAll').onchange = () => { renderScalability(); };
 
       $('calltreeViewMode').onchange = () => { renderTree(); };
       $('calltreeRank').onchange = () => { renderTree(); };
