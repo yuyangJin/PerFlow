@@ -10,6 +10,10 @@
 
 #include <dlfcn.h>
 #if defined(__linux__)
+#include <cxxabi.h>
+#include <elf.h>
+#endif
+#if defined(__linux__)
 #include <link.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -24,6 +28,10 @@
 #include <iomanip>
 #include <iostream>
 #include <array>
+#include <algorithm>
+#include <fstream>
+#include <mutex>
+#include <vector>
 
 namespace perflow {
 namespace analysis {
@@ -120,6 +128,141 @@ struct CacheKeyHash {
   }
 };
 
+#if defined(__linux__)
+/// Function symbols of one ELF object, read straight from the file.
+///
+/// The object is never loaded into the analysis process: loading would run
+/// its constructors (MPI/UCX plugins and PerFlow's own sampler libraries do
+/// real work there), which is unsafe and has crashed the analysis tools.
+class ElfSymbolTable {
+ public:
+  /// Read .symtab and .dynsym of a 64-bit ELF file. An unreadable or
+  /// non-ELF file yields an empty table.
+  explicit ElfSymbolTable(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return;
+
+    Elf64_Ehdr eh;
+    if (!in.read(reinterpret_cast<char*>(&eh), sizeof(eh))) return;
+    if (std::memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 ||
+        eh.e_ident[EI_CLASS] != ELFCLASS64 ||
+        eh.e_shentsize != sizeof(Elf64_Shdr) || eh.e_shnum == 0) {
+      return;
+    }
+
+    std::vector<Elf64_Shdr> sections(eh.e_shnum);
+    in.seekg(static_cast<std::streamoff>(eh.e_shoff));
+    if (!in.read(reinterpret_cast<char*>(sections.data()),
+                 static_cast<std::streamsize>(sections.size() * sizeof(Elf64_Shdr)))) {
+      return;
+    }
+
+    // Section names tell whether the file carries line number information
+    if (eh.e_shstrndx < sections.size()) {
+      const Elf64_Shdr& names_sh = sections[eh.e_shstrndx];
+      std::vector<char> names(names_sh.sh_size);
+      in.seekg(static_cast<std::streamoff>(names_sh.sh_offset));
+      if (in.read(names.data(), static_cast<std::streamsize>(names.size()))) {
+        static const char kDebugLine[] = ".debug_line";
+        for (const Elf64_Shdr& sh : sections) {
+          if (sh.sh_name + sizeof(kDebugLine) <= names.size() &&
+              std::memcmp(names.data() + sh.sh_name, kDebugLine,
+                          sizeof(kDebugLine)) == 0) {
+            has_line_info_ = true;
+            break;
+          }
+        }
+      }
+      in.clear();
+    }
+
+    for (const Elf64_Shdr& sh : sections) {
+      if (sh.sh_type != SHT_SYMTAB && sh.sh_type != SHT_DYNSYM) continue;
+      if (sh.sh_entsize != sizeof(Elf64_Sym) || sh.sh_link >= sections.size()) continue;
+      const Elf64_Shdr& str_sh = sections[sh.sh_link];
+
+      std::vector<Elf64_Sym> syms(sh.sh_size / sizeof(Elf64_Sym));
+      std::vector<char> strtab(str_sh.sh_size);
+      in.clear();
+      in.seekg(static_cast<std::streamoff>(sh.sh_offset));
+      if (!in.read(reinterpret_cast<char*>(syms.data()),
+                   static_cast<std::streamsize>(syms.size() * sizeof(Elf64_Sym)))) {
+        continue;
+      }
+      in.seekg(static_cast<std::streamoff>(str_sh.sh_offset));
+      if (!in.read(strtab.data(), static_cast<std::streamsize>(strtab.size()))) {
+        continue;
+      }
+
+      for (const Elf64_Sym& sym : syms) {
+        const unsigned type = ELF64_ST_TYPE(sym.st_info);
+        if (type != STT_FUNC && type != STT_GNU_IFUNC) continue;
+        if (sym.st_shndx == SHN_UNDEF || sym.st_value == 0) continue;
+        if (sym.st_name >= strtab.size()) continue;
+        const char* name = strtab.data() + sym.st_name;
+        const size_t max_len = strtab.size() - sym.st_name;
+        const size_t len = strnlen(name, max_len);
+        if (len == 0 || len == max_len) continue;
+        symbols_.push_back(Symbol{sym.st_value, sym.st_size, std::string(name, len)});
+      }
+    }
+
+    std::sort(symbols_.begin(), symbols_.end(),
+              [](const Symbol& a, const Symbol& b) {
+                if (a.addr != b.addr) return a.addr < b.addr;
+                return a.size > b.size;
+              });
+  }
+
+  /// Name of the function that contains the given address (an address
+  /// relative to the object's load base), demangled; empty if none does.
+  std::string lookup(uintptr_t offset) const {
+    auto it = std::upper_bound(symbols_.begin(), symbols_.end(), offset,
+                               [](uintptr_t value, const Symbol& sym) {
+                                 return value < sym.addr;
+                               });
+    if (it == symbols_.begin()) return std::string();
+    --it;
+    // Symbols with the same start address are sorted largest first: move to
+    // the first (largest) one of the group.
+    while (it != symbols_.begin() && (it - 1)->addr == it->addr) --it;
+    if (offset < it->addr + it->size || (it->size == 0 && offset == it->addr)) {
+      return demangle(it->name);
+    }
+    return std::string();
+  }
+
+  bool empty() const noexcept { return symbols_.empty(); }
+
+  /// True if the file has DWARF line tables (source file and line can be
+  /// looked up with addr2line).
+  bool has_line_info() const noexcept { return has_line_info_; }
+
+ private:
+  struct Symbol {
+    uint64_t addr;
+    uint64_t size;
+    std::string name;
+  };
+
+  static std::string demangle(const std::string& name) {
+    if (name.size() < 2 || name[0] != '_' || name[1] != 'Z') return name;
+    int status = 0;
+    char* out = abi::__cxa_demangle(name.c_str(), nullptr, nullptr, &status);
+    if (status != 0 || out == nullptr) {
+      std::free(out);
+      return name;
+    }
+    std::string result(out);
+    std::free(out);
+    return result;
+  }
+
+  std::vector<Symbol> symbols_;
+  bool has_line_info_ = false;
+};
+#endif  // __linux__
+
 // Implementation details
 struct SymbolResolver::Impl {
   Strategy strategy;
@@ -130,6 +273,12 @@ struct SymbolResolver::Impl {
   mutable std::unordered_map<CacheKey, SymbolInfo, CacheKeyHash> cache;
   mutable size_t cache_hits;
   mutable size_t cache_misses;
+
+#if defined(__linux__)
+  // Symbol tables read from ELF files, one per library
+  mutable std::mutex elf_mutex;
+  mutable std::unordered_map<std::string, std::shared_ptr<ElfSymbolTable>> elf_tables;
+#endif
   
   Impl(Strategy strat, bool cache_enabled, bool debug) noexcept
       : strategy(strat), enable_cache(cache_enabled), debug_mode(debug),
@@ -148,6 +297,32 @@ struct SymbolResolver::Impl {
   /// Try to resolve using dladdr (fast, export symbols)
   SymbolInfo resolve_with_dladdr(const std::string& library_path, 
                                   uintptr_t offset) const {
+#if defined(__linux__)
+    // Read the symbol table from the file instead of loading the library.
+    std::shared_ptr<ElfSymbolTable> table;
+    {
+      std::lock_guard<std::mutex> lock(elf_mutex);
+      auto it = elf_tables.find(library_path);
+      if (it == elf_tables.end()) {
+        it = elf_tables.emplace(library_path,
+                                std::make_shared<ElfSymbolTable>(library_path)).first;
+      }
+      table = it->second;
+    }
+    std::string name = table->lookup(offset);
+    if (name.empty()) {
+      return SymbolInfo();
+    }
+    SymbolInfo info(name, "", 0);
+    // The symbol table has no source location; ask addr2line for it when the
+    // file has line tables (and only then, as it costs a process per address).
+    if (strategy == Strategy::kAutoFallback && table->has_line_info()) {
+      SymbolInfo located = try_addr2line(library_path, offset);
+      info.filename = located.filename;
+      info.line_number = located.line_number;
+    }
+    return info;
+#else
     // For dladdr, we need an actual runtime address, not just an offset.
     // We open/ensure the image is loaded, then compute base + offset.
 
@@ -155,6 +330,13 @@ struct SymbolResolver::Impl {
     bool should_close = false;
     
     if (!handle) {
+      // Loading a library runs its constructors inside the analysis process.
+      // PerFlow's own sampler libraries install a sampler in theirs (and tear
+      // it down at exit), so they must never be loaded here; addr2line can
+      // still resolve their frames.
+      if (library_path.find("libperflow_") != std::string::npos) {
+        return SymbolInfo();
+      }
       // Library not loaded yet, try to load it
       handle = dlopen(library_path.c_str(), RTLD_LAZY);
       if (!handle) {
@@ -212,6 +394,7 @@ struct SymbolResolver::Impl {
       dlclose(handle);
     }
     return SymbolInfo();
+#endif  // __linux__
   }
   
   /// Try to resolve using addr2line (slower, needs debug symbols)
@@ -222,45 +405,15 @@ struct SymbolResolver::Impl {
                 << ", 0x" << std::hex << offset << std::dec << ")\n";
     }
     
-    // For PIE executables, we may need to try different offsets
-    // The offset from LibraryMap might be relative to the first LOAD segment,
-    // but symbols are relative to their actual segment (e.g., .text at 0x3000)
-    
-    // Try the offset as-is first
-    if (debug_mode) {
-      std::cerr << "[SymbolResolver]   Trying offset as-is: 0x" << std::hex << offset << std::dec << "\n";
-    }
+    // The offset is relative to the object's load base (see LibraryMap), which
+    // is exactly what addr2line expects.
     SymbolInfo result = try_addr2line(library_path, offset);
     if (result.is_resolved()) {
-      if (debug_mode) {
-        std::cerr << "[SymbolResolver]   SUCCESS with offset 0x" << std::hex << offset << std::dec 
-                  << " -> " << result.function_name << "\n";
-      }
       return result;
     }
-    
-    // For PIE executables, try common text segment offsets
-    // Try both positive offsets (for typical PIE) and zero/negative adjustments
-    // Common text segment starts: 0x1000, 0x2000, 0x3000, 0x4000, etc.
-    for (uintptr_t text_base : {0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 
-                                 0x6000, 0x8000, 0xa000, 0x10000}) {
-      uintptr_t adjusted_offset = offset + text_base;
-      if (debug_mode) {
-        std::cerr << "[SymbolResolver]   Trying with text_base 0x" << std::hex << text_base 
-                  << " -> adjusted offset 0x" << adjusted_offset << std::dec << "\n";
-      }
-      result = try_addr2line(library_path, adjusted_offset);
-      if (result.is_resolved()) {
-        if (debug_mode) {
-          std::cerr << "[SymbolResolver]   SUCCESS with adjusted offset 0x" << std::hex << adjusted_offset 
-                    << std::dec << " -> " << result.function_name << "\n";
-        }
-        return result;
-      }
-    }
-    
+
     if (debug_mode) {
-      std::cerr << "[SymbolResolver]   FAILED to resolve with any offset\n";
+      std::cerr << "[SymbolResolver]   FAILED to resolve\n";
     }
     return SymbolInfo();
   }

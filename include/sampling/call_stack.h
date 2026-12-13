@@ -276,30 +276,65 @@ inline uintptr_t get_ip_from_ucontext(void* context) noexcept {
 #endif
 }
 
-/// Capture call stack from a signal handler using libunwind (async-signal-safe
-/// path).  Skips the top frames (this helper, signal handler, trampoline).
+/// Capture the interrupted call stack from a signal handler using libunwind
+/// (async-signal-safe path).
+///
+/// The frames above the interrupted code (this helper, the handler(s) and the
+/// kernel's signal trampoline) are dropped by locating the interrupted frame;
+/// how many handler frames there are depends on inlining, so a fixed skip
+/// count would either keep handler frames or drop the interrupted frame.
+/// The interrupted frame is the one whose address equals @p interrupted_ip
+/// (the instruction pointer from the handler's ucontext); without it, the
+/// frame libunwind reports as the signal frame is used.
+/// The first stored frame is the interrupted instruction itself; the others
+/// are return addresses, moved back into the calling instruction.
 template <size_t MaxDepth>
 inline size_t capture_call_stack_in_signal(CallStack<MaxDepth>& stack,
-                                           size_t max_depth) noexcept {
+                                           size_t max_depth,
+                                           uintptr_t interrupted_ip = 0) noexcept {
   stack.clear();
   unw_cursor_t cur;
   unw_context_t ctx;
   unw_getcontext(&ctx);
   unw_init_local(&cur, &ctx);
 
+  // Sampler frames come on top of the application stack
+  constexpr size_t kMaxSamplerFrames = 8;
+  constexpr size_t kNotFound = static_cast<size_t>(-1);
+
   size_t depth = 0;
-  uintptr_t addrs[MaxDepth];
-  while (unw_step(&cur) > 0 && depth < max_depth && depth < MaxDepth) {
+  size_t first_app_frame = kNotFound;
+  size_t signal_frame = kNotFound;
+  uintptr_t addrs[MaxDepth + kMaxSamplerFrames];
+  while (depth < MaxDepth + kMaxSamplerFrames && unw_step(&cur) > 0) {
     unw_word_t pc = 0;
     unw_get_reg(&cur, UNW_REG_IP, &pc);
     if (pc == 0) break;
-    addrs[depth++] = static_cast<uintptr_t>(pc) - 2;
+    if (first_app_frame == kNotFound && interrupted_ip != 0 &&
+        static_cast<uintptr_t>(pc) == interrupted_ip) {
+      first_app_frame = depth;
+    }
+    // libunwind flags the frame that was interrupted by the signal (the one
+    // restored from the signal context), not the trampoline above it.
+    if (signal_frame == kNotFound && unw_is_signal_frame(&cur) > 0) {
+      signal_frame = depth;
+    }
+    addrs[depth++] = static_cast<uintptr_t>(pc);
   }
-  constexpr size_t kSkip = 3;  // this func, handler, trampoline
-  for (size_t i = kSkip; i < depth; ++i) {
-    if (addrs[i]) stack.push(addrs[i]);
+
+  if (first_app_frame == kNotFound) first_app_frame = signal_frame;
+  if (first_app_frame == kNotFound) {
+    // Not called from a signal handler, or the platform cannot identify the
+    // signal frame: assume this function, the handler and a trampoline.
+    first_app_frame = 3;
   }
-  return depth > kSkip ? depth - kSkip : 0;
+
+  size_t stored = 0;
+  for (size_t i = first_app_frame; i < depth && stored < max_depth; ++i) {
+    const uintptr_t addr = (i == first_app_frame) ? addrs[i] : addrs[i] - 2;
+    if (addr && stack.push(addr)) ++stored;
+  }
+  return stored;
 }
 
 #endif  // PERFLOW_ENABLE_SIGNAL_STACK_HELPERS

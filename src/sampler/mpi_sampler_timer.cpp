@@ -227,7 +227,19 @@ static void initialize_sampler() {
   std::fprintf(stderr, "[MPI Sampler] Init OK, will arm after MPI_Init\n");
 }
 
+/// Pick up libraries that were loaded after the initial snapshot (MPI
+/// implementations dlopen their plugins inside MPI_Init).
+static void refresh_library_map(const char* when) {
+  if (!g_library_map) return;
+  size_t added = g_library_map->merge_current_process();
+  if (added > 0 && g_mpi_rank == 0) {
+    std::fprintf(stderr, "[MPI Sampler] %zu library mappings added %s\n", added,
+                 when);
+  }
+}
+
 extern "C" void perflow_arm_timer() {
+  refresh_library_map("after MPI_Init");
   clock_gettime(CLOCK_MONOTONIC, &g_arm_time);
   arm_backend();
 }
@@ -235,6 +247,7 @@ extern "C" void perflow_arm_timer() {
 extern "C" void perflow_disarm_sampler() {
   clock_gettime(CLOCK_MONOTONIC, &g_disarm_time);
   teardown_backend();
+  refresh_library_map("before MPI_Finalize");
   double elapsed = (g_disarm_time.tv_sec - g_arm_time.tv_sec) +
                    (g_disarm_time.tv_nsec - g_arm_time.tv_nsec) * 1e-9;
   std::fprintf(stderr,
@@ -298,6 +311,27 @@ static void finalize_sampler() {
 
       if (g_mpi_rank == 0)
         mexp.exportMapText(*g_library_map, static_cast<uint32_t>(g_mpi_rank));
+    }
+  }
+
+  // Metadata for the analysis: how long the sampled region really took.
+  // Sample counts alone do not give time when samples fire per CPU cycle.
+  if (g_backend_sampler && g_arm_time.tv_sec != 0 && g_disarm_time.tv_sec != 0) {
+    const char* dir_env = std::getenv("PERFLOW_OUTPUT_DIR");
+    char meta_path[512];
+    std::snprintf(meta_path, sizeof(meta_path), "%s/perflow_mpi_rank_%d.meta",
+                  dir_env ? dir_env : "/tmp", g_mpi_rank);
+    if (FILE* meta = std::fopen(meta_path, "w")) {
+      uint64_t total = 0;
+      g_backend_sampler->samples().for_each(
+          [&total](const auto&, const uint64_t& count) { total += count; });
+      const double elapsed =
+          static_cast<double>(g_disarm_time.tv_sec - g_arm_time.tv_sec) +
+          static_cast<double>(g_disarm_time.tv_nsec - g_arm_time.tv_nsec) * 1e-9;
+      std::fprintf(meta, "sampled_region_s=%.9f\n", elapsed);
+      std::fprintf(meta, "sampling_freq_hz=%d\n", g_sampling_frequency);
+      std::fprintf(meta, "samples=%llu\n", static_cast<unsigned long long>(total));
+      std::fclose(meta);
     }
   }
 

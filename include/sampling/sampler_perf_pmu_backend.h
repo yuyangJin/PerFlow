@@ -177,7 +177,7 @@ class SamplerPerfPmuBackend : public Sampler<MaxStackDepth, MapCapacity> {
     StackType stack;
     uintptr_t ip = get_ip_from_ucontext(context);
     if (!fast_mode_) {
-      size_t depth = capture_call_stack_in_signal(stack, MaxStackDepth);
+      size_t depth = capture_call_stack_in_signal(stack, MaxStackDepth, ip);
       if (depth == 0 && ip) stack.push(ip);
     } else if (ip) {
       stack.push(ip);

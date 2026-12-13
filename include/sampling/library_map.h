@@ -40,6 +40,33 @@ class LibraryMap {
     return parse_maps_file("/proc/self/maps");
   }
 
+  /// Add mappings of the current process that are not in the map yet.
+  /// Libraries loaded after the first snapshot (e.g. MPI plugins that are
+  /// dlopen'ed inside MPI_Init) are otherwise unknown and their frames cannot
+  /// be resolved.
+  /// @return Number of mappings added
+  size_t merge_current_process() {
+    LibraryMap current;
+    if (!current.parse_current_process()) {
+      return 0;
+    }
+    size_t added = 0;
+    for (const auto& lib : current.libraries_) {
+      bool known = false;
+      for (const auto& have : libraries_) {
+        if (have.base == lib.base && have.end == lib.end && have.name == lib.name) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) {
+        libraries_.push_back(lib);
+        ++added;
+      }
+    }
+    return added;
+  }
+
   /// Parse a specific maps file (useful for testing or analyzing other processes)
   /// @param filepath Path to the maps file
   /// @return true if successful, false on error
@@ -136,16 +163,20 @@ class LibraryMap {
   bool parse_maps_line(const char* line) noexcept {
     uintptr_t start_addr = 0;
     uintptr_t end_addr = 0;
+    unsigned long file_offset = 0;
     char perms[8] = {0};
     char pathname[kMaxPathnameLength + 1] = {0};
 
     // Parse the address range and permissions
     // Format: start-end perms offset dev inode pathname
-    int fields = std::sscanf(line, "%lx-%lx %7s %*x %*x:%*x %*d %2047[^\n]",
-                             &start_addr, &end_addr, perms, pathname);
+    int fields = std::sscanf(line, "%lx-%lx %7s %lx %*x:%*x %*d %2047[^\n]",
+                             &start_addr, &end_addr, perms, &file_offset, pathname);
 
     if (fields < 3) {
       return false;  // Invalid line format
+    }
+    if (fields < 4) {
+      file_offset = 0;
     }
 
     // Check if executable permission is set
@@ -158,7 +189,7 @@ class LibraryMap {
 
     // Extract library name from pathname
     std::string lib_name;
-    if (fields >= 4 && pathname[0] != '\0') {
+    if (fields >= 5 && pathname[0] != '\0') {
       // Trim leading/trailing whitespace
       const char* start = pathname;
       while (*start == ' ' || *start == '\t') ++start;
@@ -172,8 +203,18 @@ class LibraryMap {
       lib_name = "[anonymous]";
     }
 
+    // Modern linkers place code in its own segment that is mapped from a
+    // non-zero file offset (e.g. "r-xp 00026000" for libc). Symbol addresses
+    // are relative to the load base of the whole object, not to the start of
+    // the executable segment, so the base is moved back by the file offset.
+    // (For ELF objects the segment's file offset equals its virtual address.)
+    uintptr_t base = start_addr;
+    if (lib_name[0] == '/' && file_offset <= start_addr) {
+      base = start_addr - file_offset;
+    }
+
     // Add the library to our list
-    libraries_.emplace_back(lib_name, start_addr, end_addr, executable);
+    libraries_.emplace_back(lib_name, base, end_addr, executable);
     return true;
   }
 };

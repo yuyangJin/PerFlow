@@ -870,19 +870,30 @@ class PerformanceTree {
     if (source->frame().function_name != "[root]") {
       current_path.push_back(source->frame());
       
-      // If this is a leaf, insert the call stack
-      if (source->is_leaf()) {
-        const auto& counts = source->sampling_counts();
-        const auto& times = source->execution_times();
-        
-        for (size_t pid = 0; pid < counts.size(); ++pid) {
-          if (counts[pid] > 0) {
-            insert_call_stack_into_tree_nolock(
-                current_path, pid, counts[pid],
-                times.size() > pid ? times[pid] : 0.0);
+      // Re-insert the samples whose call stack ends at this node. A node keeps
+      // inclusive per-process counts, so the samples that end here are what is
+      // left after subtracting the children (for a leaf: everything). In
+      // exclusive mode the per-process counts already are the self samples.
+      const auto& counts = source->sampling_counts();
+      const auto& times = source->execution_times();
+      const bool exclusive = sample_count_mode_ == SampleCountMode::kExclusive;
+
+      for (size_t pid = 0; pid < counts.size(); ++pid) {
+        uint64_t self_count = counts[pid];
+        double self_time = times.size() > pid ? times[pid] : 0.0;
+        if (!exclusive) {
+          for (const auto& child : source->children()) {
+            const auto& child_counts = child->sampling_counts();
+            const auto& child_times = child->execution_times();
+            const uint64_t c = child_counts.size() > pid ? child_counts[pid] : 0;
+            self_count = self_count > c ? self_count - c : 0;
+            if (child_times.size() > pid) self_time -= child_times[pid];
           }
         }
-        return;
+        if (self_count > 0) {
+          insert_call_stack_into_tree_nolock(current_path, pid, self_count,
+                                             self_time > 0.0 ? self_time : 0.0);
+        }
       }
     }
 
