@@ -213,6 +213,37 @@ set_target_properties(perflow_post_analysis PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 
+# ============================================================================
+# Adaptive MPI Communication Sampler Library (PMPI wrappers, no interrupts)
+# ============================================================================
+
+if(MPI_FOUND)
+    message(STATUS "MPI found - building adaptive MPI communication sampler")
+
+    add_library(perflow_mpi_comm_sampler SHARED
+        ${CMAKE_SOURCE_DIR}/src/sampler/mpi_comm_sampler.cpp
+        ${CMAKE_SOURCE_DIR}/src/sampler/mpi_init_setup.cpp
+    )
+
+    target_include_directories(perflow_mpi_comm_sampler
+        PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+        ${MPI_CXX_INCLUDE_DIRS}
+    )
+
+    target_link_libraries(perflow_mpi_comm_sampler
+        PRIVATE
+        perflow_sampling
+        ${MPI_CXX_LIBRARIES}
+        unwind
+        dl
+    )
+
+    set_target_properties(perflow_mpi_comm_sampler PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
+    )
+endif()
+
 # Tests
 if(PERFLOW_BUILD_TESTS)
     enable_testing()
