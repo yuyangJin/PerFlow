@@ -269,7 +269,9 @@ struct SymbolResolver::Impl {
   bool enable_cache;
   bool debug_mode;
   
-  // Symbol cache
+  // Symbol cache. resolve() is called from several threads when trees are
+  // built in parallel, so every access goes through cache_mutex.
+  mutable std::mutex cache_mutex;
   mutable std::unordered_map<CacheKey, SymbolInfo, CacheKeyHash> cache;
   mutable size_t cache_hits;
   mutable size_t cache_misses;
@@ -581,6 +583,7 @@ inline SymbolInfo SymbolResolver::resolve(const std::string& library_path,
   // Check cache first
   if (impl_->enable_cache) {
     CacheKey key(library_path, offset);
+    std::lock_guard<std::mutex> lock(impl_->cache_mutex);
     auto it = impl_->cache.find(key);
     if (it != impl_->cache.end()) {
       impl_->cache_hits++;
@@ -636,6 +639,7 @@ inline SymbolInfo SymbolResolver::resolve(const std::string& library_path,
   // Cache the result
   if (impl_->enable_cache) {
     CacheKey key(library_path, offset);
+    std::lock_guard<std::mutex> lock(impl_->cache_mutex);
     impl_->cache[key] = result;
   }
   
@@ -643,12 +647,14 @@ inline SymbolInfo SymbolResolver::resolve(const std::string& library_path,
 }
 
 inline void SymbolResolver::clear_cache() noexcept {
+  std::lock_guard<std::mutex> lock(impl_->cache_mutex);
   impl_->cache.clear();
   impl_->cache_hits = 0;
   impl_->cache_misses = 0;
 }
 
 inline SymbolResolver::CacheStats SymbolResolver::get_cache_stats() const noexcept {
+  std::lock_guard<std::mutex> lock(impl_->cache_mutex);
   return CacheStats{
     impl_->cache_hits,
     impl_->cache_misses,
