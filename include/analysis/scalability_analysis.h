@@ -106,6 +106,10 @@ struct ScalePoint {
   double efficiency = 1.0;       ///< Parallel efficiency relative to the base
   double speedup = 1.0;          ///< Scaled (weak) or classic (strong) speedup
   double comm_fraction = 0.0;    ///< Share of samples in communication
+  /// Samples of every process: all of them, and those inside communication
+  /// calls. Empty if the tree carries no per-process counts.
+  std::vector<uint64_t> proc_total_samples;
+  std::vector<uint64_t> proc_comm_samples;
 };
 
 /// A node of the merged call tree with its numbers at every scale.
@@ -199,9 +203,11 @@ class ScalabilityAnalyzer {
     result.root->name = "[root]";
     result.root->self_samples.assign(n, 0);
     result.root->total_samples.assign(n, 0);
+    std::vector<std::vector<uint64_t>> proc_comm(n);
     for (size_t s = 0; s < n; ++s) {
+      proc_comm[s].assign(inputs[s].num_procs, 0);
       merge_tree(inputs[s].tree->root(), *result.root, s, n,
-                 options.is_comm_library);
+                 options.is_comm_library, proc_comm[s]);
     }
 
     // 2. Whole-program numbers per scale
@@ -216,6 +222,21 @@ class ScalabilityAnalyzer {
       ScalePoint& sp = result.scales[s];
       sp.num_procs = inputs[s].num_procs;
       sp.total_samples = result.root->total_samples[s];
+      // Per-process counts are usable only if they add up to the totals
+      {
+        const auto& root_counts = inputs[s].tree->root()->sampling_counts();
+        uint64_t sum = 0;
+        for (size_t p = 0; p < root_counts.size() && p < sp.num_procs; ++p) {
+          sum += root_counts[p];
+        }
+        if (sum == sp.total_samples && sum > 0) {
+          sp.proc_total_samples.assign(sp.num_procs, 0);
+          for (size_t p = 0; p < root_counts.size() && p < sp.num_procs; ++p) {
+            sp.proc_total_samples[p] = root_counts[p];
+          }
+          sp.proc_comm_samples = proc_comm[s];
+        }
+      }
       sp.time_measured = inputs[s].core_time_s > 0 && sp.total_samples > 0;
       sp.core_time_s = sp.time_measured
                            ? inputs[s].core_time_s
@@ -331,7 +352,8 @@ class ScalabilityAnalyzer {
   /// Add the subtree of `source` (a node of one run's tree) below `dest`.
   static void merge_tree(const std::shared_ptr<TreeNode>& source,
                          ScalabilityNode& dest, size_t scale, size_t num_scales,
-                         const CommPredicate& is_comm) {
+                         const CommPredicate& is_comm,
+                         std::vector<uint64_t>& proc_comm) {
     if (!source) return;
     dest.total_samples[scale] += source->total_samples();
     dest.self_samples[scale] += source->self_samples();
@@ -345,11 +367,15 @@ class ScalabilityAnalyzer {
                      true, num_scales);
         node.total_samples[scale] += child->total_samples();
         node.self_samples[scale] += child->total_samples();
+        const auto& counts = child->sampling_counts();
+        for (size_t p = 0; p < counts.size() && p < proc_comm.size(); ++p) {
+          proc_comm[p] += counts[p];
+        }
       } else {
         ScalabilityNode& node =
             child_of(dest, frame.function_name, library_key(frame.library_name),
                      false, num_scales);
-        merge_tree(child, node, scale, num_scales, is_comm);
+        merge_tree(child, node, scale, num_scales, is_comm, proc_comm);
       }
     }
   }

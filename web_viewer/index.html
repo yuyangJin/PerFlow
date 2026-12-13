@@ -91,6 +91,13 @@
       .tag{display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid;}
       .tag-comm{color:#fb7185; border-color:rgba(251,113,133,.5); background:rgba(251,113,133,.08);}
       .tag-comp{color:#6ee7ff; border-color:rgba(110,231,255,.45); background:rgba(110,231,255,.07);}
+      .tag-high{color:#4ade80; border-color:rgba(74,222,128,.5); background:rgba(74,222,128,.08);}
+      .tag-medium{color:#fbbf24; border-color:rgba(251,191,36,.5); background:rgba(251,191,36,.08);}
+      .tag-low{color:#f87171; border-color:rgba(248,113,113,.5); background:rgba(248,113,113,.08);}
+      .model-row{cursor:pointer;}
+      .model-row:hover td{background:rgba(110,231,255,.05);}
+      .model-row.sel td{background:rgba(110,231,255,.10);}
+      .model-formula{color:#e7f0ff;}
       .share-bar{display:inline-block; height:8px; border-radius:4px; vertical-align:middle; margin-right:6px;}
       a{color:var(--accent); text-decoration:none;}
       a:hover{text-decoration:underline;}
@@ -226,7 +233,8 @@
           <h1>PerFlow Call Tree Viewer</h1>
           <p>
             读取 <code>calltree.json</code>（必需）；可选 <code>node_imbalance.json</code> 与 calltree 配合在下方生成各进程占比柱状图；
-            可选 <code>scalability.json</code>（多个进程规模的对比）用于可扩展性分析。
+            可选 <code>scalability.json</code>（多个进程规模的对比）用于可扩展性分析；
+            可选 <code>model.json</code>（各组件的性能模型与预测）用于性能建模。
             建议用本地静态服务器打开（例如 <code>python3 -m http.server</code>），避免跨域限制。
           </p>
         </div>
@@ -245,6 +253,10 @@
           <div>
             <label>scalability.json（可选）</label><br />
             <input id="scalabilityFile" type="file" accept=".json" />
+          </div>
+          <div>
+            <label>model.json（可选）</label><br />
+            <input id="modelFile" type="file" accept=".json" />
           </div>
           <div>
             <label>展开深度上限</label><br />
@@ -363,6 +375,41 @@
           尚未加载 scalability.json。
         </div>
       </div>
+
+      <div class="panel card" style="margin-top:14px;">
+        <h2>性能建模（可选）</h2>
+        <p style="color:var(--muted); font-size:12px; margin:0 0 10px;">
+          加载 <code>perflow_post_analysis --model &lt;目录1&gt; &lt;目录2&gt; &lt;目录3&gt; … --json</code> 导出的 <code>model.json</code>：
+          为每个计算、通信组件自动拟合每进程时间随进程数 P 变化的模型 t(P)，并外推到更大规模。
+          预测区间来自所有拟合得同样好的候选模型，区间越宽说明现有数据越不足以确定增长规律。
+        </p>
+        <div id="modelErr" class="err"></div>
+        <div id="modelMeta" class="stats"></div>
+        <div id="modelBody" style="display:none; margin-top:10px;">
+          <div class="scal-grid">
+            <div class="scal-box">
+              <h3 id="modelChartTitle">模型曲线</h3>
+              <canvas id="modelChart" width="440" height="260" style="width:100%; height:auto;"></canvas>
+              <div class="legend">
+                <span class="legend-item"><span class="swatch" style="background:#e7f0ff;"></span>实测（拟合用）</span>
+                <span class="legend-item"><span class="swatch" style="background:#fbbf24;"></span>实测（留出验证）</span>
+                <span class="legend-item"><span class="swatch" style="background:#6ee7ff;"></span>模型</span>
+                <span class="legend-item"><span class="swatch" style="background:rgba(110,231,255,.35);"></span>预测区间</span>
+              </div>
+              <div id="modelDetail" style="font-family:var(--mono); font-size:12px; margin-top:10px; line-height:1.7;"></div>
+            </div>
+            <div class="scal-box">
+              <h3>组件模型（按最大预测规模下的时间降序，点击行查看曲线）</h3>
+              <div style="overflow-x:auto;">
+                <table class="scal-table" id="modelTable"></table>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="modelHint" style="color:var(--muted); font-size:12px; text-align:center; padding:18px 8px 8px;">
+          尚未加载 model.json。
+        </div>
+      </div>
     </div>
 
     <script>
@@ -373,6 +420,8 @@
         calltree: null,
         nodeImbalance: null,
         scalability: null,
+        model: null,
+        modelSelected: 0,
         expanded: new Set(),
         expandAll: false,
         selectedNodeKey: null,
@@ -1228,6 +1277,226 @@
         }
       }
 
+      // ---------------------------------------------------------------------
+      // Performance model panel (model.json)
+      // ---------------------------------------------------------------------
+
+      function modelEntries(md){
+        return (md.aggregates || []).concat(md.components || []);
+      }
+      function modelValue(m, p){
+        if (!m || !m.c1) return m ? m.c0 : 0;
+        let v = Math.pow(p, m.exponent || 0);
+        if (m.log_exponent > 0) v *= Math.pow(Math.log2(p), m.log_exponent);
+        return m.c0 + m.c1 * v;
+      }
+      function fmtTime(x){
+        if (typeof x !== 'number' || !isFinite(x)) return '–';
+        const a = Math.abs(x);
+        return a >= 100 ? x.toFixed(0) : a >= 10 ? x.toFixed(1) : a >= 1 ? x.toFixed(2) : x.toFixed(3);
+      }
+      const CONFIDENCE_TEXT = {high: '高', medium: '中', low: '低'};
+      const CATEGORY_TEXT = {program: '整体', computation: '计算', communication: '通信'};
+
+      function drawModelChart(canvas, md, entry){
+        const dpr = window.devicePixelRatio || 1;
+        const cssW = canvas.clientWidth || 440;
+        const cssH = Math.round(cssW * 260 / 440);
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cssW, cssH);
+
+        const procs = md.procs || [];
+        const preds = entry.predictions || [];
+        const hold = entry.holdout || [];
+        if (!procs.length) return;
+        const pMin = procs[0];
+        const pMax = Math.max(procs[procs.length - 1], ...preds.map(x => x.procs));
+        const padL = 50, padR = 14, padT = 12, padB = 34;
+        const w = cssW - padL - padR, h = cssH - padT - padB;
+        // Logarithmic process axis
+        const lx = (p) => padL + (pMax > pMin ? (Math.log(p) - Math.log(pMin)) / (Math.log(pMax) - Math.log(pMin)) : 0.5) * w;
+
+        const curve = [];
+        for (let i = 0; i <= 80; i++){
+          const p = Math.exp(Math.log(pMin) + (Math.log(pMax) - Math.log(pMin)) * i / 80);
+          curve.push([p, Math.max(0, modelValue(entry.model, p))]);
+        }
+        // The axis follows the data and the model; a range that runs far
+        // beyond it is clipped at the top instead of flattening everything.
+        const core = Math.max(...entry.measured, ...curve.map(c => c[1]), 1e-9);
+        const top = Math.max(...preds.map(x => x.high), ...hold.map(x => x.high), 0);
+        const yMax = Math.min(Math.max(core, top), core * 2.5) * 1.08;
+        const ly = (v) => padT + h - Math.min(v, yMax) / yMax * h;
+
+        ctx.font = '11px ui-monospace, Menlo, Consolas, monospace';
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= 4; i++){
+          const v = yMax * i / 4;
+          ctx.strokeStyle = 'rgba(33,48,71,.9)';
+          ctx.beginPath(); ctx.moveTo(padL, ly(v)); ctx.lineTo(padL + w, ly(v)); ctx.stroke();
+          ctx.fillStyle = '#8aa0b6'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+          ctx.fillText(fmtTime(v) + 's', padL - 6, ly(v));
+        }
+        const ticks = procs.concat(preds.map(x => x.procs));
+        let lastX = -1e9;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        for (const p of ticks){
+          const x = lx(p);
+          if (x - lastX < 30) continue;
+          lastX = x;
+          ctx.fillStyle = '#8aa0b6';
+          ctx.fillText(String(p), x, padT + h + 6);
+        }
+        ctx.fillText('进程数 P（对数轴）', padL + w / 2, padT + h + 20);
+
+        // Range of the predictions (and of the held-out scales)
+        const band = hold.concat(preds).filter(x => x.procs >= procs[Math.max(0, md.fit_points - 1)]);
+        if (band.length){
+          const lastFit = procs[Math.max(0, md.fit_points - 1)];
+          const anchor = Math.max(0, modelValue(entry.model, lastFit));
+          ctx.fillStyle = 'rgba(110,231,255,.16)';
+          ctx.beginPath();
+          ctx.moveTo(lx(lastFit), ly(anchor));
+          for (const b of band) ctx.lineTo(lx(b.procs), ly(b.high));
+          for (let i = band.length - 1; i >= 0; i--) ctx.lineTo(lx(band[i].procs), ly(band[i].low));
+          ctx.closePath(); ctx.fill();
+        }
+
+        // Model curve: solid over the fitted range, dashed beyond it
+        const lastFitP = procs[Math.max(0, md.fit_points - 1)];
+        ctx.strokeStyle = '#6ee7ff'; ctx.lineWidth = 2;
+        for (const dashed of [false, true]){
+          ctx.setLineDash(dashed ? [5, 4] : []);
+          ctx.beginPath();
+          let started = false;
+          for (const [p, v] of curve){
+            const inFit = p <= lastFitP * 1.0001;
+            if (dashed ? (p < lastFitP * 0.97) : !inFit) continue;
+            if (!started){ ctx.moveTo(lx(p), ly(v)); started = true; } else ctx.lineTo(lx(p), ly(v));
+          }
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+
+        // Measurements
+        entry.measured.forEach((v, i) => {
+          const held = i >= md.fit_points;
+          ctx.fillStyle = held ? '#fbbf24' : '#e7f0ff';
+          ctx.beginPath(); ctx.arc(lx(procs[i]), ly(v), 3.5, 0, Math.PI * 2); ctx.fill();
+        });
+        // Predictions
+        ctx.fillStyle = '#6ee7ff';
+        for (const pr of preds){
+          const x = lx(pr.procs), y = ly(pr.value);
+          ctx.fillRect(x - 3, y - 3, 6, 6);
+        }
+      }
+
+      function renderModel(){
+        const md = state.model;
+        const entries = md ? modelEntries(md) : [];
+        const ok = md && Array.isArray(md.procs) && md.procs.length >= 2 && entries.length > 0;
+        $('modelBody').style.display = ok ? '' : 'none';
+        $('modelHint').style.display = ok ? 'none' : '';
+        $('modelMeta').textContent = '';
+        if (!ok){
+          if (md) $('modelErr').textContent = 'model.json 格式不符：需要 procs 与 aggregates/components。';
+          return;
+        }
+        if (state.modelSelected >= entries.length) state.modelSelected = 0;
+
+        const fitProcs = md.procs.slice(0, md.fit_points);
+        const heldProcs = md.procs.slice(md.fit_points);
+        const pills = [
+          ['模式', md.mode === 'weak' ? '弱扩展（每进程规模固定）' : '强扩展（总规模固定）'],
+          ['拟合规模', fitProcs.join(', ') + ' 进程'],
+          ['预测规模', (md.predict_procs || []).join(', ') + ' 进程'],
+          ['组件数', String((md.components || []).length) + '（另有 ' + (md.unmodelled_components || 0) + ' 个占比过小未单独建模）']
+        ];
+        if (heldProcs.length) pills.splice(2, 0, ['留出验证', heldProcs.join(', ') + ' 进程']);
+        const meta = $('modelMeta');
+        for (const [k, v] of pills){
+          const p = el('span', 'pill');
+          p.appendChild(el('b', null, k));
+          p.appendChild(document.createTextNode(' ' + v));
+          meta.appendChild(p);
+          meta.appendChild(document.createTextNode(' '));
+        }
+        if (md.fit_points < 5){
+          const p = el('span', 'pill', '只有 ' + md.fit_points + ' 个拟合点，增长规律难以区分，请以预测区间为准');
+          p.style.color = '#fbbf24';
+          meta.appendChild(p);
+        }
+
+        // Table
+        const mt = $('modelTable');
+        mt.textContent = '';
+        const heads = [['组件 / 调用路径', 'l'], ['类别', 'l'], ['模型 t(P) =', 'l'], ['拟合误差', ''], ['可信度', 'l'],
+                       ['P=' + md.procs[md.procs.length - 1] + ' 实测(s)', '']];
+        for (const p of heldProcs) heads.push(['P=' + p + ' 预测误差', '']);
+        for (const p of (md.predict_procs || [])) heads.push(['P=' + p + ' 预测(s)', '']);
+        const hr = el('tr');
+        for (const [t, cls] of heads) hr.appendChild(el('th', cls, t));
+        mt.appendChild(hr);
+
+        entries.forEach((e, idx) => {
+          const tr = el('tr', 'model-row' + (idx === state.modelSelected ? ' sel' : ''));
+          tr.onclick = () => { state.modelSelected = idx; renderModel(); };
+
+          const fn = el('td', 'l fn-cell');
+          fn.appendChild(el('div', 'scal-fn', e.name));
+          const path = (e.path || []).slice(0, -1);
+          const mainIdx = path.lastIndexOf('main');
+          const shown = mainIdx >= 0 ? path.slice(mainIdx) : path;
+          if (shown.length) fn.appendChild(el('div', 'scal-path', '调用自 ' + shown.join(' → ')));
+          tr.appendChild(fn);
+
+          const cat = el('td', 'l');
+          const cls = e.category === 'communication' ? 'tag-comm' : 'tag-comp';
+          cat.appendChild(el('span', 'tag ' + cls, CATEGORY_TEXT[e.category] || e.category));
+          tr.appendChild(cat);
+
+          tr.appendChild(el('td', 'l model-formula', e.model.formula));
+          tr.appendChild(el('td', '', fmtNum(e.model.smape_pct, 1) + '%'));
+          const conf = el('td', 'l');
+          conf.appendChild(el('span', 'tag tag-' + e.confidence, CONFIDENCE_TEXT[e.confidence] || e.confidence));
+          tr.appendChild(conf);
+          tr.appendChild(el('td', '', fmtTime(e.measured[e.measured.length - 1])));
+          for (const hpr of (e.holdout || [])){
+            const sign = hpr.error_pct > 0 ? '+' : '';
+            tr.appendChild(el('td', '', sign + fmtNum(hpr.error_pct, 1) + '%'));
+          }
+          for (const pr of (e.predictions || [])){
+            const td = el('td', '');
+            td.appendChild(document.createTextNode(fmtTime(pr.value)));
+            td.appendChild(el('div', 'scal-path', fmtTime(pr.low) + ' – ' + fmtTime(pr.high)));
+            tr.appendChild(td);
+          }
+          mt.appendChild(tr);
+        });
+
+        // Chart and details of the selected entry
+        const sel = entries[state.modelSelected];
+        $('modelChartTitle').textContent = '模型曲线：' + sel.name;
+        drawModelChart($('modelChart'), md, sel);
+        const detail = $('modelDetail');
+        detail.textContent = '';
+        const lines = [
+          't(P) = ' + sel.model.formula + '（每进程时间，秒）',
+          '增长类型：' + (sel.model.growth === 'constant' ? '不随规模变化' : sel.model.growth === 'saturating' ? '趋于平台' : sel.model.growth)
+            + '；拟合误差 ' + fmtNum(sel.model.smape_pct, 1) + '%，交叉验证误差 ' + fmtNum(sel.model.cv_rel_error_pct, 1)
+            + '%；同样好的候选模型 ' + sel.model.alternatives + ' 个'
+        ];
+        for (const hpr of (sel.holdout || [])){
+          lines.push('留出验证 P=' + hpr.procs + '：预测 ' + fmtTime(hpr.value) + ' s（区间 ' + fmtTime(hpr.low) + ' – ' + fmtTime(hpr.high)
+            + '），实测 ' + fmtTime(hpr.actual) + ' s，误差 ' + (hpr.error_pct > 0 ? '+' : '') + fmtNum(hpr.error_pct, 1) + '%');
+        }
+        for (const line of lines) detail.appendChild(el('div', null, line));
+      }
+
       async function loadFromInputs(){
         state.calltree = null;
         state.nodeImbalance = null;
@@ -1258,6 +1527,15 @@
         }catch(e){
           $('scalErr').textContent = 'scalability.json 解析失败: ' + (e?.message || String(e));
         }
+        state.model = null;
+        state.modelSelected = 0;
+        $('modelErr').textContent = '';
+        const modelFile = $('modelFile').files?.[0];
+        try{
+          if (modelFile) state.model = await readJsonFromFile(modelFile);
+        }catch(e){
+          $('modelErr').textContent = 'model.json 解析失败: ' + (e?.message || String(e));
+        }
       }
 
       async function loadFromJsonOut(){
@@ -1271,11 +1549,14 @@
         $('imbalanceErr').textContent = '';
         const base = 'json_out';
         try {
-          const [ct, ni, sc] = await Promise.all([
+          const [ct, ni, sc, md] = await Promise.all([
             fetch(base + '/calltree.json').then(r => r.ok ? r.json() : null).catch(() => null),
             fetch(base + '/node_imbalance.json').then(r => r.ok ? r.json() : null).catch(() => null),
-            fetch(base + '/scalability.json').then(r => r.ok ? r.json() : null).catch(() => null)
+            fetch(base + '/scalability.json').then(r => r.ok ? r.json() : null).catch(() => null),
+            fetch(base + '/model.json').then(r => r.ok ? r.json() : null).catch(() => null)
           ]);
+          state.model = md;
+          state.modelSelected = 0;
           state.calltree = ct;
           state.nodeImbalance = ni;
           state.scalability = sc;
@@ -1283,8 +1564,10 @@
           console.error('loadFromJsonOut:', e);
         }
         $('scalErr').textContent = '';
+        $('modelErr').textContent = '';
         renderTree();
         renderScalability();
+        renderModel();
       }
 
       $('renderBtn').onclick = async () => {
@@ -1292,6 +1575,7 @@
         await loadFromInputs();
         renderTree();
         renderScalability();
+        renderModel();
       };
       $('loadJsonOutBtn').onclick = () => { flashClick($('loadJsonOutBtn')); loadFromJsonOut(); };
       $('expandAllBtn').onclick = () => { flashClick($('expandAllBtn')); state.expandAll = true; renderTree(); };

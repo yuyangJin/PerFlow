@@ -6,6 +6,9 @@
 ///
 /// Usage:
 ///   perflow_post_analysis <data_directory> [--fast] [--json <output_dir>]
+///   perflow_post_analysis --model <dir_P1> <dir_P2> <dir_P3> [...]
+///                         [--weak|--strong] [--predict P1,P2,...]
+///                         [--holdout N] [--json <output_dir>]
 ///   perflow_post_analysis --scalability <dir_P1> <dir_P2> [<dir_P3> ...]
 ///                         [--weak | --strong] [--freq <Hz>] [--fast]
 ///                         [--json <output_dir>]
@@ -49,6 +52,7 @@
 #include "analysis/performance_tree.h"
 #include "analysis/tree_builder.h"
 #include "analysis/scalability_analysis.h"
+#include "analysis/performance_model.h"
 
 using namespace perflow::sampling;
 using namespace perflow::analysis;
@@ -1506,10 +1510,264 @@ static double read_measured_core_time(const std::string& dir, int num_ranks) {
   return total;
 }
 
+// ============================================================================
+// Performance models of computation and communication components
+// ============================================================================
+
+static void write_prediction_json(std::ofstream& out, const ModelPrediction& pr) {
+  out << "{\"procs\": ";
+  write_json_number(out, pr.procs, 0);
+  out << ", \"value\": ";
+  write_json_number(out, pr.value);
+  out << ", \"low\": ";
+  write_json_number(out, pr.low);
+  out << ", \"high\": ";
+  write_json_number(out, pr.high);
+  if (pr.measured) {
+    out << ", \"actual\": ";
+    write_json_number(out, pr.actual);
+    out << ", \"error_pct\": ";
+    write_json_number(out, pr.error_pct, 3);
+  }
+  out << "}";
+}
+
+static const char* model_confidence_name(ModelConfidence c) {
+  switch (c) {
+    case ModelConfidence::kHigh: return "high";
+    case ModelConfidence::kMedium: return "medium";
+    default: return "low";
+  }
+}
+
+static void write_component_model_json(std::ofstream& out,
+                                       const ComponentModel& cm,
+                                       const ModellingResult& result,
+                                       const char* indent) {
+  const PerformanceModel& m = cm.fit.best;
+  out << indent << "{\"name\": ";
+  write_json_string(out, cm.name);
+  out << ", \"category\": \""
+      << (cm.node == nullptr && cm.name.rfind("[program", 0) == 0
+              ? "program"
+              : (cm.is_comm ? "communication" : "computation"))
+      << "\"";
+  if (cm.node != nullptr) {
+    out << ", \"library\": ";
+    write_json_string(out, cm.node->library);
+    out << ", \"path\": [";
+    auto path = cm.node->path();
+    for (size_t j = 0; j < path.size(); ++j) {
+      if (j > 0) out << ", ";
+      write_json_string(out, path[j]->name);
+    }
+    out << "]";
+  }
+  out << ",\n" << indent << " \"measured\": [";
+  for (size_t i = 0; i < cm.measured.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_number(out, cm.measured[i]);
+  }
+  out << "], \"sigma\": [";
+  for (size_t i = 0; i < cm.sigma.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_number(out, cm.sigma[i]);
+  }
+  out << "], \"fitted\": [";
+  for (size_t i = 0; i < cm.fitted.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_number(out, cm.fitted[i]);
+  }
+  out << "],\n" << indent << " \"composite\": " << (cm.composite ? "true" : "false");
+  out << ", \"model\": {\"formula\": ";
+  write_json_string(out, cm.formula);
+  out << ", \"growth\": ";
+  write_json_string(out, cm.composite ? std::string("sum") : m.growth());
+  out << ", \"c0\": ";
+  write_json_number(out, m.c0, 9);
+  out << ", \"c1\": ";
+  write_json_number(out, m.c1, 9);
+  out << ", \"exponent\": ";
+  write_json_number(out, m.exponent, 4);
+  out << ", \"log_exponent\": " << m.log_exponent;
+  out << ", \"r2\": ";
+  write_json_number(out, m.r2, 4);
+  out << ", \"smape_pct\": ";
+  write_json_number(out, m.smape, 3);
+  out << ", \"cv_error\": ";
+  write_json_number(out, m.cv_error, 3);
+  out << ", \"cv_rel_error_pct\": ";
+  write_json_number(out, 100.0 * m.cv_rel_error, 3);
+  out << ", \"alternatives\": " << cm.fit.alternatives.size() << "},\n";
+  out << indent << " \"confidence\": \"" << model_confidence_name(cm.confidence)
+      << "\",\n";
+  out << indent << " \"holdout\": [";
+  for (size_t i = 0; i < cm.holdout.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_prediction_json(out, cm.holdout[i]);
+  }
+  out << "], \"predictions\": [";
+  for (size_t i = 0; i < cm.predictions.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_prediction_json(out, cm.predictions[i]);
+  }
+  out << "]}";
+}
+
+static bool export_model_json(const ModellingResult& result,
+                              const ModellingOptions& options, size_t max_components,
+                              const char* output_path) {
+  std::ofstream out(output_path);
+  if (!out.is_open()) {
+    std::cerr << "  Failed to open " << output_path << " for writing\n";
+    return false;
+  }
+  out << "{\n  \"mode\": \""
+      << (result.mode == ScalingMode::kWeak ? "weak" : "strong") << "\",\n";
+  out << "  \"metric\": \"time_per_process_s\",\n";
+  out << "  \"procs\": [";
+  for (size_t i = 0; i < result.procs.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_number(out, result.procs[i], 0);
+  }
+  out << "],\n  \"fit_points\": " << result.fit_points;
+  out << ",\n  \"predict_procs\": [";
+  for (size_t i = 0; i < result.predict_procs.size(); ++i) {
+    if (i > 0) out << ", ";
+    write_json_number(out, result.predict_procs[i], 0);
+  }
+  out << "],\n  \"relative_noise\": ";
+  write_json_number(out, options.fit.relative_noise, 4);
+  out << ",\n  \"min_share_pct\": ";
+  write_json_number(out, options.min_share_pct, 4);
+  out << ",\n  \"unmodelled_components\": " << result.unmodelled;
+  out << ",\n  \"aggregates\": [\n";
+  write_component_model_json(out, result.total, result, "    ");
+  out << ",\n";
+  write_component_model_json(out, result.computation, result, "    ");
+  out << ",\n";
+  write_component_model_json(out, result.communication, result, "    ");
+  out << "\n  ],\n  \"dependency\": [";
+  if (result.dependency.available) {
+    const DependencyModel& dep = result.dependency;
+    const ComponentModel* parts[] = {&dep.program, &dep.critical_computation,
+                                     &dep.mean_computation, &dep.waiting,
+                                     &dep.communication};
+    out << "\n";
+    for (size_t i = 0; i < 5; ++i) {
+      write_component_model_json(out, *parts[i], result, "    ");
+      out << (i + 1 < 5 ? "," : "") << "\n";
+    }
+    out << "  ";
+  }
+  out << "],\n  \"components\": [\n";
+  const size_t count = std::min(max_components, result.components.size());
+  for (size_t i = 0; i < count; ++i) {
+    write_component_model_json(out, result.components[i], result, "    ");
+    out << (i + 1 < count ? "," : "") << "\n";
+  }
+  out << "  ]\n}\n";
+  return true;
+}
+
+static void print_model_line(const ComponentModel& cm, const ModellingResult& result,
+                             const char* label) {
+  const PerformanceModel& m = cm.fit.best;
+  std::cout << "  " << label << cm.name << "\n";
+  const char* confidence = cm.confidence == ModelConfidence::kHigh
+                               ? "高"
+                               : cm.confidence == ModelConfidence::kMedium ? "中" : "低";
+  std::cout << "     模型: t(P) = " << cm.formula << "   [拟合误差 "
+            << std::fixed << std::setprecision(1) << m.smape << "%, 交叉验证误差 "
+            << 100.0 * m.cv_rel_error << "%, 同样好的候选 "
+            << cm.fit.alternatives.size() << " 个, 外推可信度 " << confidence
+            << "]\n";
+  std::cout << "     实测(s):";
+  for (size_t s = 0; s < cm.measured.size(); ++s) {
+    std::cout << "  P=" << static_cast<long long>(result.procs[s]) << ": "
+              << std::setprecision(3) << cm.measured[s];
+    if (s >= result.fit_points) std::cout << "*";
+  }
+  std::cout << "\n";
+  for (const ModelPrediction& pr : cm.holdout) {
+    std::cout << "     留出验证 P=" << static_cast<long long>(pr.procs)
+              << ": 预测 " << std::setprecision(3) << pr.value << " ["
+              << pr.low << ", " << pr.high << "], 实测 " << pr.actual
+              << ", 误差 " << std::showpos << std::setprecision(1)
+              << pr.error_pct << std::noshowpos << "%\n";
+  }
+  std::cout << "     预测(s):";
+  for (const ModelPrediction& pr : cm.predictions) {
+    std::cout << "  P=" << static_cast<long long>(pr.procs) << ": "
+              << std::setprecision(3) << pr.value << " [" << pr.low << ", "
+              << pr.high << "]";
+  }
+  std::cout << "\n";
+}
+
+static void print_model_report(const ModellingResult& result, size_t top_n) {
+  std::cout << "\n=== 性能建模 (Performance models, 每进程时间 t(P), "
+            << (result.mode == ScalingMode::kWeak ? "弱扩展" : "强扩展")
+            << ") ===\n\n";
+  std::cout << "  用于拟合的规模: ";
+  for (size_t s = 0; s < result.fit_points; ++s) {
+    std::cout << (s ? ", " : "") << static_cast<long long>(result.procs[s]);
+  }
+  if (result.fit_points < result.procs.size()) {
+    std::cout << "   留出验证 (*): ";
+    for (size_t s = result.fit_points; s < result.procs.size(); ++s) {
+      std::cout << (s > result.fit_points ? ", " : "")
+                << static_cast<long long>(result.procs[s]);
+    }
+  }
+  std::cout << "\n";
+  if (result.fit_points < 5) {
+    std::cout << "  注意: 只有 " << result.fit_points
+              << " 个拟合点, 增长规律难以区分, 请以预测区间为准 (建议至少 5 个).\n";
+  }
+  std::cout << "\n";
+  print_model_line(result.total, result, "");
+  print_model_line(result.computation, result, "");
+  print_model_line(result.communication, result, "");
+
+  if (result.dependency.available) {
+    const DependencyModel& dep = result.dependency;
+    std::cout << "\n  按进程间依赖分解 (程序时间 = 最慢进程的计算 + 不含等待的通信;\n"
+              << "  等待 = 最慢进程的计算 - 平均计算):\n\n";
+    print_model_line(dep.program, result, "");
+    print_model_line(dep.critical_computation, result, "");
+    print_model_line(dep.mean_computation, result, "");
+    print_model_line(dep.waiting, result, "");
+    print_model_line(dep.communication, result, "");
+  } else {
+    std::cout << "\n  (缺少按进程的样本计数, 未做依赖分解)\n";
+  }
+
+  std::cout << "\n  组件模型 (按最大预测规模下的时间降序, 共 "
+            << result.components.size() << " 个, 显示前 "
+            << std::min(top_n, result.components.size()) << " 个):\n\n";
+  for (size_t i = 0; i < result.components.size() && i < top_n; ++i) {
+    const ComponentModel& cm = result.components[i];
+    std::string label = "#" + std::to_string(i + 1) + " [" +
+                        (cm.is_comm ? "通信" : "计算") + "] ";
+    print_model_line(cm, result, label.c_str());
+    if (cm.node != nullptr) {
+      std::cout << "     调用路径: ";
+      auto path = cm.node->path();
+      for (size_t j = 0; j < path.size(); ++j) {
+        if (j > 0) std::cout << " -> ";
+        std::cout << path[j]->name;
+      }
+      std::cout << "\n";
+    }
+  }
+}
+
 static int run_scalability_analysis(const std::vector<std::string>& data_dirs,
                                     ScalingMode mode, double sampling_freq_hz,
                                     bool fast_mode, const char* json_dir,
-                                    int num_threads) {
+                                    int num_threads,
+                                    const ModellingOptions* model_options = nullptr) {
   struct Run {
     std::string dir;
     int num_ranks = 0;
@@ -1573,13 +1831,29 @@ static int run_scalability_analysis(const std::vector<std::string>& data_dirs,
     return 1;
   }
 
-  print_scalability_report(result, 10);
+  print_scalability_report(result, model_options ? 3 : 10);
 
   if (json_dir) {
     char path[512];
     std::snprintf(path, sizeof(path), "%s/scalability.json", json_dir);
     if (export_scalability_json(result, sorted_dirs, 50, path)) {
       std::cout << "\n  Scalability: " << path << "\n";
+    }
+  }
+
+  if (model_options) {
+    ModellingResult models = PerformanceModeller::build(result, *model_options);
+    if (!models.valid()) {
+      std::cerr << "Error: modelling failed\n";
+      return 1;
+    }
+    print_model_report(models, 12);
+    if (json_dir) {
+      char path[512];
+      std::snprintf(path, sizeof(path), "%s/model.json", json_dir);
+      if (export_model_json(models, *model_options, 100, path)) {
+        std::cout << "\n  Models: " << path << "\n";
+      }
     }
   }
   return 0;
@@ -1602,6 +1876,8 @@ int main(int argc, char* argv[]) {
   bool scalability_mode = false;
   ScalingMode scaling_mode = ScalingMode::kWeak;
   double sampling_freq_hz = 1000.0;
+  bool model_mode = false;
+  ModellingOptions model_options;
 
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--fast") == 0) {
@@ -1610,6 +1886,18 @@ int main(int argc, char* argv[]) {
       json_dir = argv[++i];
     } else if (std::strcmp(argv[i], "--scalability") == 0) {
       scalability_mode = true;
+    } else if (std::strcmp(argv[i], "--model") == 0) {
+      scalability_mode = true;
+      model_mode = true;
+    } else if (std::strcmp(argv[i], "--predict") == 0 && i + 1 < argc) {
+      std::stringstream list(argv[++i]);
+      std::string item;
+      while (std::getline(list, item, ',')) {
+        const double procs = std::atof(item.c_str());
+        if (procs >= 1.0) model_options.predict_procs.push_back(procs);
+      }
+    } else if (std::strcmp(argv[i], "--holdout") == 0 && i + 1 < argc) {
+      model_options.holdout = static_cast<size_t>(std::max(0, std::atoi(argv[++i])));
     } else if (std::strcmp(argv[i], "--weak") == 0) {
       scaling_mode = ScalingMode::kWeak;
     } else if (std::strcmp(argv[i], "--strong") == 0) {
@@ -1636,7 +1924,13 @@ int main(int argc, char* argv[]) {
                    "(one per process count)\n";
       return 1;
     }
-    std::cout << "Mode: scalability ("
+    if (model_mode && scalability_dirs.size() < 3 + model_options.holdout) {
+      std::cerr << "Error: --model needs at least three data directories "
+                   "(one per process count) besides the held-out ones\n";
+      return 1;
+    }
+    std::cout << "Mode: " << (model_mode ? "performance modelling" : "scalability")
+              << " ("
               << (scaling_mode == ScalingMode::kWeak ? "weak" : "strong")
               << " scaling), " << scalability_dirs.size() << " runs, "
               << sampling_freq_hz << " Hz\n";
@@ -1644,7 +1938,8 @@ int main(int argc, char* argv[]) {
     std::cout << "Threads: " << num_threads << "\n\n";
     return run_scalability_analysis(scalability_dirs, scaling_mode,
                                     sampling_freq_hz, fast_mode, json_dir,
-                                    num_threads);
+                                    num_threads,
+                                    model_mode ? &model_options : nullptr);
   }
 
   std::cout << "Data directory: " << data_dir << "\n";
@@ -1760,6 +2055,9 @@ int main(int argc, char* argv[]) {
   std::cout << "\nUsage: " << (argc > 0 ? argv[0] : "perflow_post_analysis")
             << " <data_dir> [--fast] [--json <output_dir>]\n"
             << "       " << (argc > 0 ? argv[0] : "perflow_post_analysis")
+            << " --model <dir_P1> <dir_P2> <dir_P3> [...] [--weak|--strong]"
+               " [--predict P1,P2] [--holdout N] [--json <out>]\n"
+            << "       " << argv[0]
             << " --scalability <dir_P1> <dir_P2> [...] [--weak|--strong]"
                " [--freq <Hz>] [--json <output_dir>]\n";
   return 0;

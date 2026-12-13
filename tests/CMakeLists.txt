@@ -32,6 +32,7 @@ add_executable(perflow_tests
     test_offset_converter_symbol_resolution.cpp
     test_scalability_analysis.cpp
     test_adaptive_sampling.cpp
+    test_performance_model.cpp
 )
 
 target_link_libraries(perflow_tests
