@@ -10,6 +10,7 @@
 
 #include <csignal>
 #include <iostream>
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -106,7 +107,7 @@ void print_analysis_summary(const OnlineAnalysis& analysis,
   
   // Export visualization
   std::string viz_path = std::string(output_dir) + "/performance_tree_live.pdf";
-  if (analysis.export_visualization(viz_path.c_str(), ColorScheme::kHeatmap, 15)) {
+  if (!std::getenv("PERFLOW_SKIP_PDF") && analysis.export_visualization(viz_path.c_str(), ColorScheme::kHeatmap, 15)) {
     std::cout << "\n  Visualization saved: " << viz_path << "\n";
   }
   
@@ -135,7 +136,7 @@ int main(int argc, char* argv[]) {
   // Create symbol resolver for function name resolution
   std::cout << "Configuring symbol resolver...\n";
   auto resolver = std::make_shared<SymbolResolver>(
-      SymbolResolver::Strategy::kAutoFallback,  // Try dladdr first, fallback to addr2line
+      SymbolResolver::Strategy::kAddr2LineOnly,  // Try dladdr first, fallback to addr2line
       true  // Enable caching
   );
   std::cout << "  Symbol resolver created with auto-fallback strategy\n\n";
@@ -295,7 +296,7 @@ int main(int argc, char* argv[]) {
   }
   
   std::string final_viz = std::string(output_dir) + "/performance_tree_final.pdf";
-  if (analysis.export_visualization(final_viz.c_str(), ColorScheme::kHeatmap, 20)) {
+  if (!std::getenv("PERFLOW_SKIP_PDF") && analysis.export_visualization(final_viz.c_str(), ColorScheme::kHeatmap, 20)) {
     std::cout << "  Visualization: " << final_viz << "\n";
   } else {
     std::cout << "  Visualization: skipped (GraphViz not available)\n";

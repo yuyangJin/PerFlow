@@ -44,6 +44,17 @@ target_link_libraries(perflow_tests
 include(GoogleTest)
 gtest_discover_tests(perflow_tests)
 
+# The high-level workflows and shared analysis backends can run without the
+# optional Python native extension. Keep both the original API and new cases
+# covered by CTest.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    foreach(analysis_test dataflow dependency_model mpi_progress work_quantity_model work_templates work_model work_mix work_roles native_costs dataflow_analysis platform_costs components)
+        add_test(NAME python_${analysis_test}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_${analysis_test}.py)
+    endforeach()
+endif()
+
 # ============================================================================
 # MPI Sampler Test
 # ============================================================================

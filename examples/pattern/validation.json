@@ -1,0 +1,46 @@
+{
+  "base": "8df7978a93893adea9c103fcd3145261d193ed39",
+  "source_sha256": "53220b09eef32573ca152d30b22f443c6ba2665b9e6fdf80753e962a0a4c7ba3",
+  "job": 7411,
+  "ctest_passed": 190,
+  "ctest_failed": 0,
+  "ctest_seconds": 8.44,
+  "original_python_api_tests": 33,
+  "frozen_prediction": {
+    "passed": true,
+    "backend_equivalence": true,
+    "frozen_prediction_equivalence": true,
+    "model_unchanged": true,
+    "model_sha256": "d2e34cb5c598285d90c8e03c74633b860e061aaeb6b045f039e09b11647ff7f8",
+    "reference_sha256": "37f4e0cde8a11a12002c99f7b497bc52a0227a2f5a135c31c0a67203f93e6d9b",
+    "nodes": 3,
+    "edges": 2,
+    "retrained": false
+  },
+  "integrated": {
+    "nodes": 30,
+    "edges": 37,
+    "checks": {
+      "adaptive_sampling": true,
+      "prediction_accuracy": true,
+      "negative_balance": true,
+      "positive_balance": true,
+      "negative_scalability": true,
+      "positive_scalability": true,
+      "controlled_wait_cause": true,
+      "real_application_locations": true,
+      "real_application_waits": true,
+      "high_level_execution": true,
+      "backend_equivalence": true,
+      "frozen_inputs_unchanged": true,
+      "actual_phase_response": true
+    }
+  },
+  "wait_nodes": 4,
+  "diagnosis_nodes": 11,
+  "heldout_backend_equivalent": true,
+  "new_performance_collection": false,
+  "retrained": false,
+  "scope": "High-level programming model, midterm cases, single-node preserved LULESH data",
+  "first_failed_job": 7410
+}

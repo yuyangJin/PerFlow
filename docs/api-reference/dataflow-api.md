@@ -1,5 +1,9 @@
 # PerFlow Dataflow-based Python Analysis Framework
 
+The `pattern` branch adds typed analysis nodes and executable workflows for the
+current performance-analysis cases. See [Pattern workflows](pattern-workflows.md)
+and the [case examples](../../examples/pattern/README.md).
+
 This document provides comprehensive documentation for the PerFlow dataflow-based Python API, which allows users to compose performance analysis workflows as directed acyclic graphs (DAGs).
 
 ## Overview

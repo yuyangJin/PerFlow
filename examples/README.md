@@ -1,5 +1,9 @@
 # PerFlow Examples
 
+The `pattern` branch's high-level analysis cases are documented in
+[pattern/README.md](pattern/README.md), with a Slurm script for replaying the
+preserved sampling, modelling and bottleneck-analysis data.
+
 This directory contains example programs demonstrating various features of PerFlow, including both C++ and Python examples.
 
 ## Overview
