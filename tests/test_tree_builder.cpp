@@ -365,3 +365,31 @@ TEST(TreeBuilderConcurrencyTest, ConcurrentInsertion) {
   auto main_node = builder.tree().root()->children()[0];
   EXPECT_EQ(main_node->children().size(), 4);  // 4 different workers
 }
+
+TEST(TreeBuilderTest, IncrementalFilesPreserveHigherRanks) {
+  const std::string dir = testing::TempDir();
+  StaticHashMap<CallStack<8>, uint64_t, 16> data;
+  CallStack<8> stack;
+  stack.push(0x1234);
+  ASSERT_TRUE(data.insert(stack, 7));
+  DataExporter exporter(dir.c_str(), "perflow_incremental_rank_test");
+  ASSERT_EQ(exporter.exportData(data), DataResult::kSuccess);
+  for (bool parallel : {false, true}) {
+    TreeBuilder builder;
+    const std::vector<std::pair<std::string, uint32_t>> high = {{exporter.filepath(), 7}};
+    const std::vector<std::pair<std::string, uint32_t>> low = {{exporter.filepath(), 0}};
+    if (parallel) {
+      ASSERT_EQ((builder.build_from_files_parallel<8, 16>(high)), 1u);
+      ASSERT_EQ((builder.build_from_files_parallel<8, 16>(low)), 1u);
+    } else {
+      ASSERT_EQ((builder.build_from_files<8, 16>(high)), 1u);
+      ASSERT_EQ((builder.build_from_files<8, 16>(low)), 1u);
+    }
+    ASSERT_EQ(builder.tree().process_count(), 8u);
+    ASSERT_EQ(builder.tree().root()->sampling_counts().size(), 8u);
+    EXPECT_EQ(builder.tree().root()->sampling_counts()[7], 7u);
+    EXPECT_EQ(builder.tree().root()->sampling_counts()[0], 7u);
+    EXPECT_EQ(builder.tree().total_samples(), 14u);
+  }
+  std::remove(exporter.filepath());
+}

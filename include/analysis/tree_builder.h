@@ -155,7 +155,7 @@ class TreeBuilder {
         max_process_id = pair.second;
       }
     }
-    tree_.set_process_count(max_process_id + 1);
+    tree_.set_process_count(std::max(tree_.process_count(), max_process_id + 1));
 
     // Build from each file
     for (const auto& pair : sample_files) {
@@ -189,7 +189,7 @@ class TreeBuilder {
         max_process_id = pair.second;
       }
     }
-    tree_.set_process_count(max_process_id + 1);
+    tree_.set_process_count(std::max(tree_.process_count(), max_process_id + 1));
 
     ConcurrencyModel model = tree_.concurrency_model();
 
