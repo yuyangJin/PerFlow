@@ -16,6 +16,8 @@
 #include <dlfcn.h>
 
 #include "sampling/mpi_init_setup.h"
+extern "C" void perflow_arm_timer() __attribute__((weak));
+extern "C" void perflow_finish_timer() __attribute__((weak));
 
 // ============================================================================
 // Global State
@@ -88,6 +90,7 @@ extern "C" int MPI_Init(int* argc, char*** argv) {
         // If successful, get our rank
         if (result == 0) {
             MPI_Comm_rank(MPI_COMM_WORLD, &g_mpi_rank);
+        if (perflow_arm_timer) perflow_arm_timer();
             fprintf(stderr, "[MPI Sampler] Captured MPI rank: %d (Fortran init variant %d)\n", 
                     g_mpi_rank, fortran_init);
         }
@@ -102,6 +105,7 @@ extern "C" int MPI_Init(int* argc, char*** argv) {
         // If successful, get our rank
         if (result == 0) {
             MPI_Comm_rank(MPI_COMM_WORLD, &g_mpi_rank);
+        if (perflow_arm_timer) perflow_arm_timer();
             fprintf(stderr, "[MPI Sampler] Captured MPI rank: %d (Fortran static init)\n", 
                     g_mpi_rank);
         }
@@ -127,6 +131,7 @@ extern "C" int MPI_Init(int* argc, char*** argv) {
     // If successful, get our rank
     if (result == 0) {
         MPI_Comm_rank(MPI_COMM_WORLD, &g_mpi_rank);
+        if (perflow_arm_timer) perflow_arm_timer();
         fprintf(stderr, "[MPI Sampler] Captured MPI rank: %d (C/C++ init)\n", g_mpi_rank);
     }
     
@@ -198,6 +203,7 @@ extern "C" int MPI_Init_thread(int* argc, char*** argv, int required, int* provi
     // If successful, get our rank
     if (result == 0) {
         MPI_Comm_rank(MPI_COMM_WORLD, &g_mpi_rank);
+        if (perflow_arm_timer) perflow_arm_timer();
         fprintf(stderr, "[MPI Sampler] Captured MPI rank: %d (C/C++ MPI_Init_thread)\n", g_mpi_rank);
     }
     

@@ -424,7 +424,7 @@ static void write_sampling_stats(const char* output_dir, const char* output_file
 
 /// Initialize timer-based sampler
 /// Called automatically via constructor attribute
-static void initialize_sampler() __attribute__((constructor));
+static void initialize_sampler();
 
 /// Cleanup timer and export data
 /// Called automatically via destructor attribute
@@ -442,7 +442,7 @@ static void initialize_sampler() {
     // Get MPI rank (must be called after MPI_Init)
     // Since we use constructor, MPI may not be initialized yet
     // We'll defer MPI rank retrieval until finalization
-    g_mpi_rank = -1;
+    // MPI_Init has already captured the rank.
     
     // Check for environment variable to override sampling frequency
     const char* freq_env = std::getenv("PERFLOW_SAMPLING_FREQ");
@@ -673,4 +673,11 @@ static void finalize_sampler() {
     if (g_mpi_rank == 0) {
         fprintf(stderr, "[MPI Sampler Timer] Finalization complete\n");
     }
+}
+
+extern "C" void perflow_arm_timer() { initialize_sampler(); }
+extern "C" void perflow_finish_timer() { finalize_sampler(); g_module_initialized = false; }
+extern "C" int MPI_Finalize() {
+    perflow_finish_timer();
+    return PMPI_Finalize();
 }
