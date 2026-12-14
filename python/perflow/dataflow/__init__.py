@@ -47,6 +47,13 @@ from .nodes import (
 )
 from .executor import GraphExecutor, ParallelExecutor, CachingExecutor
 from .builder import WorkflowBuilder
+from .analysis_nodes import (
+    WorkRunsNode,SampleProfileNode,ProfileHotspotsNode,ProfileBalanceNode,
+    WorkScalabilityNode,TrainComponentsNode,CalibrateMPIProgressNode,ApplyMPIProgressNode,NativeCostObservationsNode,CalibrateNativeCostsNode,FrozenModelNode,PredictComponentsNode,
+    ValidatePredictionNode,SamplingCollectionNode,AdaptiveAcceptanceNode,PhaseResponseNode,AnalysisReportNode,
+    ControlRunsNode,ControlBalanceNode,ControlScalabilityNode,DependencyTraceNode,WaitCauseNode,
+    FrozenPredictionNode,ExtractComponentsNode,ComponentBalanceNode,ComponentScalabilityNode,ComponentValidationNode,
+)
 
 __all__ = [
     # Core graph classes
@@ -71,4 +78,9 @@ __all__ = [
     
     # Builder
     'WorkflowBuilder',
+    'WorkRunsNode','SampleProfileNode','ProfileHotspotsNode','ProfileBalanceNode',
+    'WorkScalabilityNode','TrainComponentsNode','CalibrateMPIProgressNode','ApplyMPIProgressNode','NativeCostObservationsNode','CalibrateNativeCostsNode','FrozenModelNode','PredictComponentsNode',
+    'ValidatePredictionNode','SamplingCollectionNode','AdaptiveAcceptanceNode','PhaseResponseNode','AnalysisReportNode',
+    'ControlRunsNode','ControlBalanceNode','ControlScalabilityNode','DependencyTraceNode','WaitCauseNode',
+    'FrozenPredictionNode','ExtractComponentsNode','ComponentBalanceNode','ComponentScalabilityNode','ComponentValidationNode',
 ]

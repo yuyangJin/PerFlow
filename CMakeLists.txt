@@ -197,6 +197,14 @@ else()
 endif()
 
 # ============================================================================
+if(MPI_FOUND AND UNIX AND NOT APPLE)
+    add_library(perflow_mpi_adaptive_sampler SHARED
+        src/sampler/mpi_sampler_adaptive.cpp src/sampler/mpi_init_setup.cpp)
+    target_include_directories(perflow_mpi_adaptive_sampler PRIVATE include ${MPI_CXX_INCLUDE_DIRS})
+    target_link_libraries(perflow_mpi_adaptive_sampler PRIVATE perflow_sampling ${MPI_CXX_LIBRARIES} unwind dl rt)
+    set_target_properties(perflow_mpi_adaptive_sampler PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+endif()
+
 # Post Analysis Executable
 # ============================================================================
 add_executable(perflow_post_analysis

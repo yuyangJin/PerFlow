@@ -55,6 +55,7 @@ class DataflowNode(ABC):
         ...         return {'result': {'analysis': 'data'}}
     """
     
+    cacheable = True
     _id_counter = 0
     _id_lock = threading.Lock()
     
@@ -255,6 +256,10 @@ class DataflowEdge:
                 f"Target node '{target_node.name}' has no input port '{target_port}'. "
                 f"Available inputs: {list(target_node.inputs.keys())}"
             )
+        source_type=source_node.outputs[source_port]
+        target_type=target_node.inputs[target_port]
+        if source_type!=target_type and source_type not in ('Any','object') and target_type not in ('Any','object'):
+            raise ValueError(f"Port type mismatch: {source_type} -> {target_type}")
         
         self._source_node = source_node
         self._source_port = source_port
@@ -563,12 +568,14 @@ class DataflowGraph:
         
         for node in self._nodes.values():
             missing = set(node.inputs.keys()) - connected_inputs[node.node_id]
-            # Source nodes might have no input connections
-            if missing and self._reverse_adjacency.get(node.node_id, []):
-                # This node has predecessors but missing inputs
+            if missing:
                 raise ValueError(
                     f"Node '{node.name}' has unconnected input ports: {missing}"
                 )
+
+        destinations=[(edge.target_node.node_id,edge.target_port) for edge in self._edges]
+        if len(destinations)!=len(set(destinations)):
+            raise ValueError('Multiple edges target the same input port')
         
         self._validated = True
         return True

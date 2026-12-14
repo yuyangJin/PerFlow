@@ -29,32 +29,28 @@ Dataflow-based analysis (recommended):
     ... )
 """
 
-from ._perflow import (
-    # Enumerations
-    TreeBuildMode,
-    SampleCountMode,
-    ConcurrencyModel,
-    
-    # Core classes
-    ResolvedFrame,
-    TreeNode,
-    PerformanceTree,
-    TreeBuilder,
-    OffsetConverter,
-    
-    # Analysis results
-    BalanceAnalysisResult,
-    HotspotInfo,
-    
-    # Analyzers
-    BalanceAnalyzer,
-    HotspotAnalyzer,
-    
-    # Utility functions
-    version,
-)
+import importlib
 
-__version__ = version()
+_native = None
+try:
+    _native = importlib.import_module('._perflow', __name__)
+except ModuleNotFoundError as error:
+    if error.name != __name__ + '._perflow':
+        raise
+
+NATIVE_AVAILABLE = _native is not None
+_native_names = ('TreeBuildMode', 'SampleCountMode', 'ConcurrencyModel',
+                 'ResolvedFrame', 'TreeNode', 'PerformanceTree', 'TreeBuilder',
+                 'OffsetConverter', 'BalanceAnalysisResult', 'HotspotInfo',
+                 'BalanceAnalyzer', 'HotspotAnalyzer', 'version')
+if NATIVE_AVAILABLE:
+    globals().update({name: getattr(_native, name) for name in _native_names})
+__version__ = _native.version() if NATIVE_AVAILABLE else '0.1.0'
+
+
+def _require_native():
+    if not NATIVE_AVAILABLE:
+        raise RuntimeError('Native sample-tree analysis requires the PerFlow _perflow extension')
 __all__ = [
     # Enums
     'TreeBuildMode',
@@ -85,9 +81,11 @@ __all__ = [
 
 # Import dataflow module
 from . import dataflow
+if not NATIVE_AVAILABLE:
+    __all__ = ['dataflow', 'NATIVE_AVAILABLE']
 
 
-def analyze_samples(sample_files, libmap_files=None, top_n=10, mode=TreeBuildMode.ContextFree):
+def analyze_samples(sample_files, libmap_files=None, top_n=10, mode=None):
     """
     Convenience function to analyze performance sample files.
     
@@ -110,7 +108,8 @@ def analyze_samples(sample_files, libmap_files=None, top_n=10, mode=TreeBuildMod
         ... ])
         >>> print(f"Top hotspot: {results['hotspots'][0].function_name}")
     """
-    builder = TreeBuilder(mode)
+    _require_native()
+    builder = TreeBuilder(TreeBuildMode.ContextFree if mode is None else mode)
     
     if libmap_files:
         builder.load_library_maps(libmap_files)
@@ -134,6 +133,7 @@ def print_hotspots(tree, top_n=10, show_inclusive=False):
         top_n: Number of top hotspots to show
         show_inclusive: If True, show inclusive (total) time; otherwise show exclusive (self) time
     """
+    _require_native()
     if show_inclusive:
         hotspots = HotspotAnalyzer.find_total_hotspots(tree, top_n)
         print(f"\nTop {len(hotspots)} Hotspots (Inclusive/Total Time):")
@@ -162,6 +162,7 @@ def print_balance(tree):
     Args:
         tree: PerformanceTree to analyze
     """
+    _require_native()
     balance = BalanceAnalyzer.analyze(tree)
     
     print("\nWorkload Balance Analysis:")

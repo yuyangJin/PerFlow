@@ -9,6 +9,29 @@
 #include <cstring>
 #include <string>
 
+#if defined(PERFLOW_ENABLE_SIGNAL_STACK_HELPERS)
+#if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#define PERFLOW_CALL_STACK_UCONTEXT_XOPEN 1
+#define _XOPEN_SOURCE 700
+#endif
+
+// System headers must stay at global scope. On ARM64, signal.h also defines
+// Linux integer types needed by headers such as linux/perf_event.h.
+#include <signal.h>
+#include <ucontext.h>
+#if defined(__linux__) && defined(__x86_64__)
+#include <sys/ucontext.h>
+#endif
+
+#define UNW_LOCAL_ONLY
+#include <libunwind.h>
+
+#if defined(PERFLOW_CALL_STACK_UCONTEXT_XOPEN)
+#undef _XOPEN_SOURCE
+#undef PERFLOW_CALL_STACK_UCONTEXT_XOPEN
+#endif
+#endif  // PERFLOW_ENABLE_SIGNAL_STACK_HELPERS
+
 namespace perflow {
 namespace sampling {
 
@@ -235,28 +258,6 @@ struct CallStackEqual {
 // for targets that link libunwind (see CMake: PERFLOW_ENABLE_SIGNAL_STACK_HELPERS).
 // ---------------------------------------------------------------------------
 #if defined(PERFLOW_ENABLE_SIGNAL_STACK_HELPERS)
-
-#if defined(__APPLE__) && !defined(_XOPEN_SOURCE)
-#define PERFLOW_CALL_STACK_UCONTEXT_XOPEN 1
-#define _XOPEN_SOURCE 700
-#endif
-
-// Include <signal.h> before <ucontext.h> so glibc defines stack_t and related
-// types before any transitive include; avoids broken re-includes when later
-// headers (e.g. PMU backend) pull in <signal.h> again.
-#include <signal.h>
-#include <ucontext.h>
-#if defined(__linux__) && defined(__x86_64__)
-#include <sys/ucontext.h>
-#endif
-
-#define UNW_LOCAL_ONLY
-#include <libunwind.h>
-
-#if defined(PERFLOW_CALL_STACK_UCONTEXT_XOPEN)
-#undef _XOPEN_SOURCE
-#undef PERFLOW_CALL_STACK_UCONTEXT_XOPEN
-#endif
 
 /// Extract instruction pointer from a ucontext passed to a signal handler.
 inline uintptr_t get_ip_from_ucontext(void* context) noexcept {

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "cluster_root": "/A/u/shuixr/perflow-platform-20261213",
+  "accepted_model_job": 7344,
+  "training_job": 7342,
+  "heldout_job": 7345,
+  "validation_job": 7347,
+  "integrated_job": 7348,
+  "summary_job": 7351,
+  "minimal_reference_job": 7352,
+  "sampling_job": 7319,
+  "actual_rate_audit_job": 7331,
+  "calibrated_wait_job": 7350,
+  "accepted_model_sha256": "d2e34cb5c598285d90c8e03c74633b860e061aaeb6b045f039e09b11647ff7f8",
+  "accepted_prediction_sha256": "37f4e0cde8a11a12002c99f7b497bc52a0227a2f5a135c31c0a67203f93e6d9b",
+  "original_numeric_error_limit_pct": 5.0,
+  "user_acceptance": {
+    "indicator": 2,
+    "accepted": true,
+    "source_quotes": [
+      "我认为5.34%已经足够，指标二可以通过",
+      "再继续调指标二我觉得可能会过拟合"
+    ],
+    "scope": "Accept the disclosed observed result of model 7344, including minimal-reference repetition 2 communication error -5.336451102776141%; stop further tuning. This is not a new general threshold.",
+    "raw_strict_results_modified": false,
+    "further_indicator_two_tuning": "stopped"
+  },
+  "verified_scope": "Current cluster kp101, single-node physical cores; LULESH -s30 -i300 defaults; 8/27/64 training and fresh 125 holdout; weak scaling; main-thread retired-instruction work adapter",
+  "unverified": ["strong scaling", "cross-node communication", "arbitrary application work inference", "FLOP-based work"]
+}

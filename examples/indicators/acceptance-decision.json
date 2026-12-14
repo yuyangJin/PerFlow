@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "accepted_model_job": 7344,
+  "model_sha256": "d2e34cb5c598285d90c8e03c74633b860e061aaeb6b045f039e09b11647ff7f8",
+  "prediction_sha256": "37f4e0cde8a11a12002c99f7b497bc52a0227a2f5a135c31c0a67203f93e6d9b",
+  "decisions": {
+    "indicator_1": {
+      "accepted": true,
+      "scope": "Three paired marked A/B/A and LULESH8 adaptive cases",
+      "phase_rank_checks": 24,
+      "rank_hotspot_checks": 48,
+      "actual_rate_increases": 48
+    },
+    "indicator_2": {
+      "accepted": true,
+      "accepted_by_user": true,
+      "original_strict_5pct_all_passed": false,
+      "exception": {
+        "repetition": 2,
+        "reference_job": 7352,
+        "metric": "mean_communication_s",
+        "error_pct": -5.336451102776141
+      },
+      "source_quotes": [
+        "我认为5.34%已经足够，指标二可以通过",
+        "再继续调指标二我觉得可能会过拟合"
+      ],
+      "numerical_maxima": {
+        "full_counter_reference": {
+          "mean_compute_s": 1.0002485067695632,
+          "mean_communication_s": 3.094202243983024,
+          "program_s": 2.1923848667673607
+        },
+        "minimal_reference": {
+          "mean_compute_s": 1.792492979989846,
+          "mean_communication_s": 5.336451102776141,
+          "program_s": 2.5163371176966542
+        }
+      }
+    },
+    "indicator_3": {
+      "accepted": true,
+      "controlled_checks": {
+        "negative_balance": true,
+        "positive_balance": true,
+        "negative_scalability": true,
+        "positive_scalability": true,
+        "controlled_wait_cause": true,
+        "real_application_locations": true,
+        "real_application_waits": true
+      },
+      "scope": "Balance and weak-scaling controls plus real LULESH; calibrated request-wait cause diagnosis"
+    },
+    "indicator_4": {
+      "accepted": true,
+      "unified_nodes": 30,
+      "unified_edges": 37,
+      "training_nodes": 5,
+      "calibrated_wait_nodes": 4,
+      "high_level_backend_equivalence": true,
+      "conservation_error_propagation_and_provenance": "Verified by preserved execution and test evidence"
+    }
+  },
+  "all_four_accepted": true,
+  "raw_strict_results_preserved": true,
+  "further_indicator_two_tuning": "stopped",
+  "sampling_cases": {
+    "phases": {
+      "overhead_range_pct": [
+        0.5733270034995019,
+        0.5820420623722233
+      ],
+      "passed": true
+    },
+    "lulesh": {
+      "overhead_range_pct": [
+        1.269496813898341,
+        1.922226342962996
+      ],
+      "passed": true
+    }
+  },
+  "control_sampling_overheads_pct": [
+    1.4052589995873221,
+    1.8317237078848025,
+    1.8457548708991744,
+    1.3142975698977821,
+    1.287736040285381,
+    1.3583173657908398,
+    1.8079960193202238,
+    1.7471870970965364,
+    1.8243701391954525,
+    1.3595622808909802,
+    1.3031854890570793,
+    1.34790097223767,
+    1.7778790379222364,
+    1.7909982540221359,
+    1.7741946498161854
+  ],
+  "verified_scope": "Current cluster kp101, single-node physical cores; LULESH -s30 -i300 defaults; 8/27/64 training and fresh 125 holdout; weak scaling; main-thread retired-instruction work adapter",
+  "unverified": [
+    "strong scaling",
+    "cross-node communication",
+    "arbitrary application work inference",
+    "FLOP-based work"
+  ],
+  "evidence": {
+    "training_job": 7342,
+    "heldout_job": 7345,
+    "validation_job": 7347,
+    "integrated_job": 7348,
+    "minimal_reference_job": 7352,
+    "sampling_job": 7319,
+    "actual_rate_audit_job": 7331,
+    "calibrated_wait_job": 7350
+  }
+}

@@ -95,6 +95,7 @@ class GraphExecutor:
             start_time = time.time()
             
             try:
+                node.validate_inputs(inputs)
                 output = node.execute(inputs)
                 node.result = output
                 node.state = NodeState.COMPLETED
@@ -222,6 +223,7 @@ class ParallelExecutor(GraphExecutor):
         start_time = time.time()
         
         try:
+            node.validate_inputs(inputs)
             output = node.execute(inputs)
             node.result = output
             node.state = NodeState.COMPLETED
@@ -244,6 +246,7 @@ class ParallelExecutor(GraphExecutor):
         start_time = time.time()
         
         try:
+            node.validate_inputs(inputs)
             output = node.execute(inputs)
             node.result = output
             node.state = NodeState.COMPLETED
@@ -351,9 +354,9 @@ class CachingExecutor(GraphExecutor):
             inputs = self._collect_inputs(node, graph, results)
             
             # Check cache
-            cache_key = node.get_cache_key(inputs)
-            
-            if not force_recompute and cache_key in self._cache:
+            cacheable=getattr(node,'cacheable',True)
+            cache_key = node.get_cache_key(inputs) if cacheable else None
+            if cacheable and not force_recompute and cache_key in self._cache:
                 # Cache hit
                 with self._lock:
                     self._cache_hits += 1
@@ -376,13 +379,15 @@ class CachingExecutor(GraphExecutor):
                 start_time = time.time()
                 
                 try:
+                    node.validate_inputs(inputs)
                     output = node.execute(inputs)
                     node.result = output
                     node.state = NodeState.COMPLETED
                     results[node.node_id] = output
                     
                     # Store in cache
-                    self._store_cache(cache_key, output)
+                    if cacheable:
+                        self._store_cache(cache_key, output)
                 except Exception as e:
                     node.error = e
                     node.state = NodeState.FAILED

@@ -348,6 +348,141 @@ class WorkflowBuilder:
     def get_node(self, name: str) -> Optional[DataflowNode]:
         """Get a node by name."""
         return self._nodes.get(name.lower())
+
+    def _analysis_node(self,node,source=None,source_port=None,target_port=None):
+        if self.get_node(node.name) is not None: raise ValueError('Duplicate analysis node name: '+node.name)
+        if source is not None:
+            upstream=self.get_node(source)
+            if upstream is None: raise ValueError('Unknown analysis source: '+source)
+        self.add_node(node)
+        if source is not None:
+            self._graph.connect(upstream,node,source_port,source_port,target_port)
+        return self
+
+    def load_work_runs(self,directories,name='runs',after=None,allow_repetitions=False):
+        """Load validated per-rank work and baseline data for multiple scales."""
+        from .analysis_nodes import WorkRunsNode
+        return self._analysis_node(WorkRunsNode(directories,name,after is not None,allow_repetitions),after,'prediction','prediction')
+
+    def load_sample_profile(self,directory,executable,name='profile'):
+        """Read actual PFLW files and resolve application frames from symbols."""
+        from .analysis_nodes import SampleProfileNode
+        return self._analysis_node(SampleProfileNode(directory,executable,name))
+
+    def find_profile_hotspots(self,top_n=10,source='profile',name='profile_hotspots'):
+        from .analysis_nodes import ProfileHotspotsNode
+        return self._analysis_node(ProfileHotspotsNode(top_n,name),source,'profile','profile')
+
+    def analyze_profile_balance(self,threshold_pct=10.0,source='profile',name='profile_balance'):
+        from .analysis_nodes import ProfileBalanceNode
+        return self._analysis_node(ProfileBalanceNode(threshold_pct,name),source,'profile','profile')
+
+    def analyze_scalability(self,weak=True,efficiency_threshold=0.9,source='runs',name='work_scalability'):
+        from .analysis_nodes import WorkScalabilityNode
+        return self._analysis_node(WorkScalabilityNode(weak,efficiency_threshold,name),source,'runs','runs')
+
+    def model_components(self,freeze_path,cores_per_domain=32,variability=True,source='runs',name='component_model',platform=None,progress_source=None):
+        """Estimate work/costs from training runs, then freeze parameters before prediction."""
+        from .analysis_nodes import TrainComponentsNode
+        self._analysis_node(TrainComponentsNode(freeze_path,cores_per_domain,variability,name,platform,progress_source is not None),source,'runs','runs')
+        if progress_source is not None:self.connect(progress_source,name,'policy')
+        return self
+
+    def calibrate_mpi_progress(self,path,name='progress_calibration'):
+        from .analysis_nodes import CalibrateMPIProgressNode
+        return self._analysis_node(CalibrateMPIProgressNode(path,name))
+
+    def apply_mpi_progress(self,freeze_path,source='component_model',policy_source='progress_calibration',name='progress_model'):
+        """Freeze a new communication policy while preserving calibrated compute parameters."""
+        from .analysis_nodes import ApplyMPIProgressNode
+        self._analysis_node(ApplyMPIProgressNode(freeze_path,name),source,'model','model')
+        return self.connect(policy_source,name,'policy')
+
+    def load_native_cost_observations(self,native_directory,counter_directory,name='native_cost_observations'):
+        from .analysis_nodes import NativeCostObservationsNode
+        return self._analysis_node(NativeCostObservationsNode(native_directory,counter_directory,name))
+
+    def calibrate_native_costs(self,freeze_path,source='component_model',observations='native_cost_observations',name='native_cost_model'):
+        from .analysis_nodes import CalibrateNativeCostsNode
+        self._analysis_node(CalibrateNativeCostsNode(freeze_path,name),source,'model','model')
+        return self.connect(observations,name,'observations')
+
+    def load_frozen_model(self,path,name='component_model'):
+        from .analysis_nodes import FrozenModelNode
+        return self._analysis_node(FrozenModelNode(path,name))
+
+    def predict_components(self,processes,source='component_model',name='prediction'):
+        from .analysis_nodes import PredictComponentsNode
+        return self._analysis_node(PredictComponentsNode(processes,name),source,'model','model')
+
+    def validate_predictions(self,directory,source='prediction',name='validation'):
+        from .analysis_nodes import ValidatePredictionNode
+        return self._analysis_node(ValidatePredictionNode(directory,name),source,'prediction','prediction')
+
+    def load_sampling_results(self,directory,executables,name='sampling_collection'):
+        from .analysis_nodes import SamplingCollectionNode
+        return self._analysis_node(SamplingCollectionNode(directory,executables,name))
+
+    def verify_sampling(self,source='sampling_collection',name='adaptive_acceptance'):
+        from .analysis_nodes import AdaptiveAcceptanceNode
+        return self._analysis_node(AdaptiveAcceptanceNode(name),source,'collection','collection')
+
+    def verify_phase_response(self,source='sampling_collection',name='phase_response'):
+        from .analysis_nodes import PhaseResponseNode
+        return self._analysis_node(PhaseResponseNode(name),source,'collection','collection')
+
+    def report_analysis(self,parts,output_path=None,name='report'):
+        """Join named output ports: parts maps report labels to (node, port)."""
+        from .analysis_nodes import AnalysisReportNode
+        sources={label:(self.get_node(node),port) for label,(node,port) in parts.items()}
+        if any(node is None for node,port in sources.values()): raise ValueError('Unknown report source')
+        types={label:node.outputs[port] for label,(node,port) in sources.items()}
+        report=AnalysisReportNode(types,output_path,name); self.add_node(report)
+        for label,(node,port) in sources.items(): self._graph.connect(node,report,port,port,label)
+        return self
+
+    def load_control_runs(self,root,case,repetitions=3,name='control_runs'):
+        from .analysis_nodes import ControlRunsNode
+        return self._analysis_node(ControlRunsNode(root,case,repetitions,name))
+
+    def analyze_control_balance(self,threshold_pct=10,source='control_runs',name='control_balance'):
+        from .analysis_nodes import ControlBalanceNode
+        return self._analysis_node(ControlBalanceNode(threshold_pct,name),source,'runs','runs')
+
+    def analyze_control_scalability(self,efficiency_threshold=0.9,source='control_runs',name='control_scalability'):
+        from .analysis_nodes import ControlScalabilityNode
+        return self._analysis_node(ControlScalabilityNode(efficiency_threshold,name),source,'runs','runs')
+
+    def load_dependency_trace(self,directory,name='dependency_trace'):
+        from .analysis_nodes import DependencyTraceNode
+        return self._analysis_node(DependencyTraceNode(directory,name))
+
+    def diagnose_waits(self,executable,top_n=20,source='dependency_trace',name='wait_causes',model_source=None):
+        from .analysis_nodes import WaitCauseNode
+        self._analysis_node(WaitCauseNode(executable,top_n,name,model_source is not None),source,'trace','trace')
+        if model_source is not None:self.connect(model_source,name,'model')
+        return self
+
+    def load_frozen_prediction(self,path,name='prediction'):
+        from .analysis_nodes import FrozenPredictionNode
+        return self._analysis_node(FrozenPredictionNode(path,name))
+
+    def extract_work_components(self,executable,source='runs',name='components'):
+        from .analysis_nodes import ExtractComponentsNode
+        return self._analysis_node(ExtractComponentsNode(executable,name),source,'runs','runs')
+
+    def analyze_component_balance(self,processes=None,threshold_pct=10,source='components',name='component_balance'):
+        from .analysis_nodes import ComponentBalanceNode
+        return self._analysis_node(ComponentBalanceNode(processes,threshold_pct,name),source,'components','components')
+
+    def analyze_component_scalability(self,efficiency_threshold=0.9,source='components',name='component_scalability'):
+        from .analysis_nodes import ComponentScalabilityNode
+        return self._analysis_node(ComponentScalabilityNode(efficiency_threshold,name),source,'components','components')
+
+    def validate_component_details(self,source='components',prediction='prediction',name='component_validation'):
+        from .analysis_nodes import ComponentValidationNode
+        self._analysis_node(ComponentValidationNode(name),source,'components','components')
+        return self.connect(prediction,name,'prediction')
     
     def build(self) -> DataflowGraph:
         """

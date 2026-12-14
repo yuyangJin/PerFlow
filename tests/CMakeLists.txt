@@ -34,6 +34,9 @@ add_executable(perflow_tests
     test_adaptive_sampling.cpp
     test_performance_model.cpp
     test_comm_volume_model.cpp
+    test_work_counter.cpp
+    test_adaptive_timer.cpp
+    test_frame_context.cpp
 )
 
 target_link_libraries(perflow_tests
@@ -47,6 +50,16 @@ target_link_libraries(perflow_tests
 # Enable testing
 include(GoogleTest)
 gtest_discover_tests(perflow_tests)
+
+# Dependency/work models use only the Python standard library. They do not
+# require the optional pybind11 bindings or numerical packages.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    foreach(model_test dependency_model mpi_progress work_quantity_model work_templates work_model work_mix work_roles native_costs dataflow_analysis platform_costs components)
+        add_test(NAME ${model_test}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_${model_test}.py)
+    endforeach()
+endif()
 
 # ============================================================================
 # MPI Sampler Test
