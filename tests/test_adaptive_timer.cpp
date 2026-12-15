@@ -1,4 +1,4 @@
-// Copyright 2024 PerFlow Authors
+﻿// Copyright 2024 PerFlow Authors
 // Licensed under the Apache License, Version 2.0
 
 #include <gtest/gtest.h>
@@ -160,48 +160,118 @@ TEST(TimerControllerTest, WeightsKeepTheCountOfBaseIntervals) {
   EXPECT_EQ(by_level, expected);
 }
 
-TEST(TimerControllerTest, BudgetCapsTheRate) {
+TEST(TimerControllerTest, CostIsRecordedWithoutLimitingFrequency) {
   TimerAdaptiveConfig cfg;
   cfg.base_interval_ns = 1000000;  // 1000 Hz
   cfg.overhead_budget = 0.01;      // 1%
   cfg.signal_cost_ns = 2000;
   cfg.window = 50;
   TimerController c(cfg);
-  EXPECT_TRUE(c.dynamic());
+  EXPECT_FALSE(c.dynamic());
   // 38 us + 2 us per sample: 4% at 1000 Hz, so the rate must drop to 250 Hz
   feed_window(c, 0, 4, 38000);
-  EXPECT_EQ(c.budget_level(), 2u);
-  EXPECT_EQ(c.level(), 2u);
-  EXPECT_LE(c.cost_per_sample_ns() / c.nominal_interval_ns(), 0.01);
+  EXPECT_EQ(c.budget_level(), 0u);
+  EXPECT_EQ(c.level(), 0u);
+  EXPECT_DOUBLE_EQ(c.cost_per_sample_ns(), 40000.0);
+  EXPECT_DOUBLE_EQ(c.config().overhead_budget, 0.0);
   // Cheap samples: 5 us is 0.5% at 1000 Hz, the cap goes away again
   for (int i = 0; i < 12; ++i) feed_window(c, 0, 4, 3000);
   EXPECT_EQ(c.level(), 0u);
 }
 
-TEST(TimerControllerTest, BudgetAndAdaptationTakeTheLowerRate) {
+TEST(TimerControllerTest, NewPhaseRestoresRateEvenWithExpensiveSamples) {
   TimerAdaptiveConfig cfg = adaptive_config();
   cfg.overhead_budget = 0.01;
   TimerController c(cfg);
   // 20 us per sample: the budget alone asks for level 1 (500 Hz)
   feed_window(c, 0, 4, 20000);
-  EXPECT_EQ(c.budget_level(), 1u);
-  EXPECT_EQ(c.level(), 1u);
+  EXPECT_EQ(c.budget_level(), 0u);
+  EXPECT_EQ(c.level(), 0u);
   for (int i = 0; i < 40; ++i) feed_window(c, 0, 4, 20000);
   EXPECT_EQ(c.adaptive_level(), 3u);
   EXPECT_EQ(c.level(), 3u);
   // A new phase resets adaptation, but the budget still holds
   feed_window(c, 1000, 4, 20000);
   EXPECT_EQ(c.adaptive_level(), 0u);
-  EXPECT_EQ(c.level(), 1u);
+  EXPECT_EQ(c.level(), 0u);
 }
 
-TEST(TimerControllerTest, BudgetLevelIsBounded) {
+TEST(TimerControllerTest, HighCostCannotViolateMinimumFrequency) {
   TimerAdaptiveConfig cfg;
   cfg.base_interval_ns = 1000;  // 1 MHz
   cfg.overhead_budget = 1e-9;
   TimerController c(cfg);
   feed_window(c, 0, 4, 1000000);
-  EXPECT_EQ(c.level(), kMaxTimerLevel);
+  EXPECT_EQ(c.level(), 0u);
+  EXPECT_GT(c.total_cost_ns(), 0u);
+}
+
+TEST(TimerControllerTest, FamiliarContextRestoresRateBeforeWindowCloses) {
+  auto cfg = adaptive_config();
+  cfg.window = 8;
+  cfg.stable_windows = 1;
+  cfg.max_adaptive_level = 1;  // 500Hz floor
+  cfg.transition_samples = 2;
+  TimerController c(cfg);
+  // Both contexts are already known: novelty alone cannot detect this change.
+  for (int w = 0; w < 2; ++w)
+    for (int i = 0; i < 8; ++i) c.record(i < 4 ? 100 : 200, 0);
+  ASSERT_EQ(c.level(), 1u);
+  EXPECT_EQ(c.record(100, 1000000), WindowDecision::kNone);
+  EXPECT_EQ(c.record(100, 1000000), WindowDecision::kNewPhase);
+  EXPECT_EQ(c.level(), 0u);
+  EXPECT_EQ(c.resets(), 1u);
+  EXPECT_EQ(c.weighted_samples(), 20u); // 16 at base + two at level one
+}
+
+TEST(TimerControllerTest, StablePhaseCannotFallBelow500Hz) {
+  auto cfg = adaptive_config();
+  cfg.max_adaptive_level = 1;
+  cfg.transition_samples = 2;
+  cfg.overhead_budget = 1e-9; // deprecated input must not override the floor
+  TimerController c(cfg);
+  for (int i = 0; i < 50; ++i) {
+    feed_window(c, 100, 1, 1000000);
+    EXPECT_GE(1000000000.0 / c.nominal_interval_ns(), 500.0);
+  }
+  EXPECT_EQ(c.level(), 1u);
+  EXPECT_EQ(c.budget_level(), 0u);
+}
+
+TEST(TimerControllerTest, StablePhaseReaches125HzAndKnownTransitionRestores1000Hz) {
+  auto cfg = adaptive_config();
+  cfg.base_interval_ns = 1000000;
+  cfg.window = 16;
+  cfg.stable_context_samples = 8;
+  cfg.transition_samples = 2;
+  cfg.max_adaptive_level = 3;
+  cfg.overhead_budget = 1e-9;
+  TimerController c(cfg);
+  for (int i = 0; i < 128; ++i) {
+    c.record(100, 1000000);
+    ASSERT_LE(c.nominal_interval_ns(), 8000000u);
+  }
+  ASSERT_EQ(c.nominal_interval_ns(), 8000000u);
+  c.record(200, 1000000);
+  c.record(200, 1000000);
+  EXPECT_EQ(c.nominal_interval_ns(), 1000000u);
+  EXPECT_EQ(c.budget_level(), 0u);
+}
+
+TEST(TimerControllerTest, LocalSteadyContextSlowsThenFamiliarTransitionRecovers) {
+  auto cfg = adaptive_config();
+  cfg.window = 16;
+  cfg.max_adaptive_level = 1;
+  cfg.stable_context_samples = 8;
+  cfg.transition_samples = 2;
+  TimerController c(cfg);
+  for (int i=0; i<7; ++i) c.record(100, 1000000);
+  EXPECT_EQ(c.level(), 0u);
+  EXPECT_EQ(c.record(100, 1000000), WindowDecision::kHalved);
+  ASSERT_EQ(c.level(), 1u);
+  EXPECT_EQ(c.record(200, 1000000), WindowDecision::kNone);
+  EXPECT_EQ(c.record(200, 1000000), WindowDecision::kNewPhase);
+  EXPECT_EQ(c.level(), 0u);
 }
 
 TEST(TimerControllerTest, RunOfNewContextsRestoresTheBaseRateEarly) {
@@ -233,4 +303,72 @@ TEST(TimerControllerTest, EarlyDetectionIsOffAtTheBaseRate) {
   feed_window(c, 0, 4);  // reference
   for (int i = 0; i < 50; ++i) EXPECT_EQ(c.record(7777, 0), WindowDecision::kNone);
   EXPECT_EQ(c.resets(), 0u);
+}
+
+TEST(TimerControllerTest, ElapsedPolicyNeedsTimeRatherThanEightSamplesAtEachRate) {
+  auto cfg = adaptive_config();
+  cfg.stable_time_ns = 4000000;
+  cfg.overhead_budget = 1e-9;
+  TimerController c(cfg);
+  c.record(100, 1000000, 0);
+  for (uint64_t t = 1000; t < 4000000; t += 1000) {
+    c.record(100, 1000000, t);
+    ASSERT_EQ(c.level(), 0u);  // many samples do not fake elapsed stability
+  }
+  EXPECT_EQ(c.record(100, 1000000, 4000000), WindowDecision::kHalved);
+  EXPECT_EQ(c.nominal_interval_ns(), 2000000u);
+  c.record(100, 1000000, 6000000);
+  EXPECT_EQ(c.level(), 1u);
+  c.record(100, 1000000, 8000000);
+  EXPECT_EQ(c.level(), 1u); // deeper reductions need fresh, longer evidence
+  c.record(100, 1000000, 12000000);
+  EXPECT_EQ(c.level(), 2u);
+  c.record(100, 1000000, 16000000);
+  EXPECT_EQ(c.level(), 2u);
+  c.record(100, 1000000, 28000000);
+  EXPECT_EQ(c.nominal_interval_ns(), 8000000u); // 28ms evidence, not 56ms
+  c.record(100, 1000000, 100000000);
+  EXPECT_EQ(c.nominal_interval_ns(), 8000000u);
+  EXPECT_EQ(c.budget_level(), 0u);
+}
+
+TEST(TimerControllerTest, ElapsedPolicyFirstObservedFamiliarChangeRestoresAndRestartsEvidence) {
+  auto cfg = adaptive_config();
+  cfg.stable_time_ns = 4000000;
+  TimerController c(cfg);
+  c.record(200, 0, 0); // make 200 familiar before the stable phase
+  c.record(100, 0, 1000000);
+  c.record(100, 0, 5000000);
+  c.record(100, 0, 13000000);
+  c.record(100, 0, 29000000);
+  ASSERT_EQ(c.level(), 3u);
+  const auto weight = c.weighted_samples();
+  EXPECT_EQ(c.record(200, 0, 37000000), WindowDecision::kNewPhase);
+  EXPECT_EQ(c.level(), 0u); // no second low-frequency observation required
+  EXPECT_EQ(c.weighted_samples() - weight, 8u); // recorded at the old rate
+  c.record(200, 0, 38000000);
+  c.record(200, 0, 40999999);
+  EXPECT_EQ(c.level(), 0u);
+  c.record(200, 0, 41000000);
+  EXPECT_EQ(c.level(), 1u);
+}
+
+TEST(TimerControllerTest, ElapsedPolicyDoesNotCarryStabilityAcrossRapidChangesOrClockRollback) {
+  auto cfg = adaptive_config();
+  cfg.stable_time_ns = 4000000;
+  TimerController c(cfg);
+  for (uint64_t i = 0; i < 100; ++i) {
+    c.record(i % 2, 0, i * 1000000);
+    ASSERT_EQ(c.level(), 0u);
+  }
+  c.record(1, 0, 103000000);
+  ASSERT_EQ(c.level(), 1u);
+  c.record(1, 0, 1);
+  EXPECT_EQ(c.level(), 0u);
+  c.record(1, 0, 2);
+  EXPECT_EQ(c.level(), 0u);
+  c.reset(cfg);
+  c.record(1, 0, 0);
+  c.record(1, 0, 100000000);
+  EXPECT_EQ(c.level(), 1u); // a gap is at most one step, never three at once
 }

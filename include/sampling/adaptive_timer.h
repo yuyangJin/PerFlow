@@ -1,4 +1,4 @@
-// Copyright 2024 PerFlow Authors
+﻿// Copyright 2024 PerFlow Authors
 // Licensed under the Apache License, Version 2.0
 
 /// @file adaptive_timer.h
@@ -10,16 +10,17 @@
 ///
 /// 1. Random: every timer interval is jittered around its nominal length, so
 ///    the sampler cannot stay in step with a periodic program.
-/// 2. Adaptive: samples are grouped into windows. The distribution of calling
+/// 2. Adaptive: the preload sampler can use elapsed stability within a function
+///    and restore the base rate on the first observed function change. Legacy
+///    callers can instead group samples into windows. The distribution of calling
 ///    contexts in a window is compared with the one of the current phase.
 ///    After N consecutive similar windows the frequency is halved; when the
 ///    distribution changes abruptly (a new phase) it returns to the base
 ///    frequency. At a reduced rate a window takes long to fill, so a run of
 ///    samples from contexts the phase has not shown before also counts as a
 ///    new phase, without waiting for the window to close.
-/// 3. Overhead budget: the cost of taking a sample is measured, and the
-///    frequency is capped so that cost x rate stays below a target fraction
-///    of the run time.
+/// 3. A minimum frequency bounds adaptation. Sample cost is diagnostic only;
+///    it never limits the rate or prevents a new phase restoring the base rate.
 ///
 /// The frequency is always the base frequency divided by a power of two
 /// (the "level"). A sample taken at level k stands for 2^k base intervals and
@@ -71,7 +72,21 @@ struct TimerAdaptiveConfig {
   /// 0 leaves detection to the window comparison alone.
   uint32_t novel_samples = 8;
 
-  /// Target overhead as a fraction of run time (0.01 = 1%). 0 disables it.
+  /// Also react to a persistent change from the context seen when entering
+  /// the reduced rate, even if the new context was seen in earlier cycles.
+  /// Zero preserves window/novel-only detection for legacy callers.
+  uint32_t transition_samples = 0;
+  /// Recognize a locally steady context without needing two full windows.
+  uint32_t stable_context_samples = 0;
+
+  /// Optional time-based function-phase policy. With a timestamp supplied to
+  /// record(), this-many nanoseconds * 2^level of unchanged observed context
+  /// allows one halving. Deeper reductions require more evidence, while any
+  /// observed context change restores base rate immediately.
+  /// Zero retains the legacy sample-count/window policy.
+  uint64_t stable_time_ns = 0;
+
+  /// Deprecated input retained for source compatibility; ignored on reset.
   double overhead_budget = 0.0;
   /// Cost of delivering one signal that the handler cannot time itself
   /// (kernel entry/exit), added to the measured handler time.
@@ -113,6 +128,7 @@ class TimerController {
 
   void reset(const TimerAdaptiveConfig& cfg) noexcept {
     cfg_ = cfg;
+    cfg_.overhead_budget = 0.0;
     if (cfg_.base_interval_ns == 0) cfg_.base_interval_ns = 1;
     if (cfg_.jitter < 0.0) cfg_.jitter = 0.0;
     if (cfg_.jitter > 1.0) cfg_.jitter = 1.0;
@@ -127,6 +143,12 @@ class TimerController {
     adaptive_level_ = budget_level_ = 0;
     stable_ = 0;
     novel_ = 0;
+    transition_key_ = transition_candidate_ = 0;
+    transition_count_ = 0;
+    last_context_ = 0;
+    same_context_samples_ = 0;
+    timed_context_initialized_ = false;
+    timed_stable_since_ns_ = timed_last_sample_ns_ = 0;
     window_count_ = 0;
     window_cost_ns_ = 0;
     std::memset(ref_total_, 0, sizeof(ref_total_));
@@ -144,12 +166,12 @@ class TimerController {
   /// True if the interval can differ from one sample to the next, i.e. the
   /// timer has to be re-armed after every sample.
   bool dynamic() const noexcept {
-    return cfg_.jitter > 0.0 || cfg_.adaptive || cfg_.overhead_budget > 0.0;
+    return cfg_.jitter > 0.0 || cfg_.adaptive;
   }
 
-  /// Current level: the larger of what adaptation and the budget ask for.
+  /// Current level is bounded solely by the configured minimum frequency.
   uint32_t level() const noexcept {
-    return adaptive_level_ > budget_level_ ? adaptive_level_ : budget_level_;
+    return adaptive_level_;
   }
   uint32_t adaptive_level() const noexcept { return adaptive_level_; }
   uint32_t budget_level() const noexcept { return budget_level_; }
@@ -175,8 +197,10 @@ class TimerController {
   /// Account for one sample.
   /// @param phase_key Hash of the sample's calling context
   /// @param handler_cost_ns Measured time spent taking the sample
+  /// @param sample_time_ns Monotonic sample time; required for elapsed policy
   /// @return What was decided if this sample closed a window
-  WindowDecision record(uint64_t phase_key, uint64_t handler_cost_ns) noexcept {
+  WindowDecision record(uint64_t phase_key, uint64_t handler_cost_ns,
+                        uint64_t sample_time_ns = 0) noexcept {
     const uint32_t lvl = level();
     ++samples_;
     weighted_samples_ += 1ULL << lvl;
@@ -184,6 +208,8 @@ class TimerController {
     const uint64_t cost = handler_cost_ns + cfg_.signal_cost_ns;
     total_cost_ns_ += cost;
     window_cost_ns_ += cost;
+    if (cfg_.adaptive && cfg_.stable_time_ns > 0)
+      return record_timed_phase(phase_key, sample_time_ns);
     const uint64_t h = mix(phase_key);
     const uint32_t bucket[kPhaseHashes] = {
         static_cast<uint32_t>(h % kPhaseBuckets),
@@ -194,18 +220,45 @@ class TimerController {
       if (ref_hist_[t][bucket[t]] == 0) novel = true;
     }
     ++window_count_;
+    same_context_samples_ = phase_key == last_context_ ? same_context_samples_ + 1 : 1;
+    last_context_ = phase_key;
+    if (cfg_.adaptive && cfg_.stable_context_samples > 0 &&
+        same_context_samples_ >= cfg_.stable_context_samples &&
+        adaptive_level_ < cfg_.max_adaptive_level) {
+      ++adaptive_level_;
+      ++halvings_;
+      ++windows_;
+      transition_key_ = phase_key;
+      transition_count_ = 0;
+      same_context_samples_ = 0;
+      last_distance_ = 0.0;
+      return WindowDecision::kHalved;
+    }
+
+    // A familiar context can still mark a new iteration or short phase.
+    // Count a persistent change rather than waiting for a full histogram.
+    bool transition = false;
+    if (cfg_.adaptive && adaptive_level_ > 0 && cfg_.transition_samples > 0) {
+      if (phase_key != transition_key_) {
+        if (phase_key == transition_candidate_) ++transition_count_;
+        else { transition_candidate_ = phase_key; transition_count_ = 1; }
+        transition = transition_count_ >= cfg_.transition_samples;
+      } else transition_count_ = 0;
+    }
+    if (adaptive_level_ == 0) transition_key_ = phase_key;
 
     // Early detection of a new phase while sampling slowly
-    if (cfg_.adaptive && cfg_.novel_samples > 0 && adaptive_level_ > 0 &&
-        ref_total_[0] > 0) {
+    if (cfg_.adaptive && (cfg_.novel_samples > 0 || transition) && adaptive_level_ > 0 &&
+        (ref_total_[0] > 0 || transition)) {
       novel_ = novel ? novel_ + 1 : 0;
-      if (novel_ >= cfg_.novel_samples) {
+      if (transition || (cfg_.novel_samples > 0 && novel_ >= cfg_.novel_samples)) {
         ++windows_;
         ++resets_;
         last_distance_ = 1.0;
         adaptive_level_ = 0;
         stable_ = 0;
         novel_ = 0;
+        transition_count_ = 0;
         // The window so far mixes both phases: start over, and let the next
         // full window define the new phase.
         std::memset(ref_total_, 0, sizeof(ref_total_));
@@ -218,7 +271,13 @@ class TimerController {
     }
 
     if (window_count_ < cfg_.window) return WindowDecision::kNone;
-    return close_window();
+    const uint32_t previous_level = adaptive_level_;
+    const WindowDecision decision = close_window();
+    if (adaptive_level_ > previous_level) {
+      transition_key_ = phase_key;
+      transition_count_ = 0;
+    }
+    return decision;
   }
 
   // --- Statistics -----------------------------------------------------------
@@ -235,6 +294,47 @@ class TimerController {
   uint64_t resets() const noexcept { return resets_; }
 
  private:
+  WindowDecision record_timed_phase(uint64_t phase_key, uint64_t now_ns) noexcept {
+    ++window_count_;
+    // Update diagnostics without letting costs change the frequency.
+    if (window_count_ >= cfg_.window) {
+      const double mean = static_cast<double>(window_cost_ns_) / window_count_;
+      cost_ema_ns_ = cost_ema_ns_ == 0.0 ? mean : 0.5 * cost_ema_ns_ + 0.5 * mean;
+      window_cost_ns_ = 0;
+      window_count_ = 0;
+    }
+    // Clock rollback (or a caller switching clock origins) invalidates the
+    // stability evidence. Timestamp zero is valid for the first sample.
+    const bool changed = timed_context_initialized_ && phase_key != last_context_;
+    const bool rollback = timed_context_initialized_ && now_ns < timed_last_sample_ns_;
+    timed_last_sample_ns_ = now_ns;
+    if (!timed_context_initialized_ || changed || rollback) {
+      const bool had_context = timed_context_initialized_;
+      timed_context_initialized_ = true;
+      last_context_ = phase_key;
+      timed_stable_since_ns_ = now_ns;
+      if (adaptive_level_ > 0) { adaptive_level_ = 0; ++resets_; }
+      if (had_context) {
+        ++windows_;
+        last_distance_ = 1.0;
+        return WindowDecision::kNewPhase;
+      }
+      return WindowDecision::kNone;
+    }
+    if (adaptive_level_ < cfg_.max_adaptive_level &&
+        ((now_ns - timed_stable_since_ns_) >> adaptive_level_) >= cfg_.stable_time_ns) {
+      ++adaptive_level_;
+      ++halvings_;
+      ++windows_;
+      // Require new evidence at each rate. A long interval can advance only
+      // one level; it never causes an immediate jump to the minimum.
+      timed_stable_since_ns_ = now_ns;
+      last_distance_ = 0.0;
+      return WindowDecision::kHalved;
+    }
+    return WindowDecision::kNone;
+  }
+
   static uint64_t mix(uint64_t x) noexcept {
     x ^= x >> 33;
     x *= 0xFF51AFD7ED558CCDULL;
@@ -248,21 +348,11 @@ class TimerController {
     ++windows_;
     WindowDecision decision = WindowDecision::kNone;
 
-    // Cost per sample, smoothed over windows, drives the budget level.
+    // Track cost without using it to change sampling frequency.
     const double mean_cost =
         static_cast<double>(window_cost_ns_) / window_count_;
     cost_ema_ns_ =
         cost_ema_ns_ == 0.0 ? mean_cost : 0.5 * cost_ema_ns_ + 0.5 * mean_cost;
-    if (cfg_.overhead_budget > 0.0) {
-      // Overhead at level k = cost / (base_interval * 2^k) <= budget
-      const double allowed_interval = cost_ema_ns_ / cfg_.overhead_budget;
-      uint32_t k = 0;
-      while (k < kMaxTimerLevel &&
-             static_cast<double>(cfg_.base_interval_ns << k) < allowed_interval) {
-        ++k;
-      }
-      budget_level_ = k;
-    }
 
     if (cfg_.adaptive) {
       if (ref_total_[0] == 0) {
@@ -338,6 +428,13 @@ class TimerController {
   uint32_t budget_level_;
   uint32_t stable_;
   uint32_t novel_;
+  uint64_t transition_key_;
+  uint64_t transition_candidate_;
+  uint32_t transition_count_;
+  uint64_t last_context_;
+  uint32_t same_context_samples_;
+  bool timed_context_initialized_;
+  uint64_t timed_stable_since_ns_, timed_last_sample_ns_;
   uint32_t window_count_;
   uint64_t window_cost_ns_;
   uint64_t ref_total_[kPhaseHashes];

@@ -219,6 +219,9 @@ if(MPI_FOUND)
     target_compile_definitions(perflow_mpi_adaptive_sampler PRIVATE PIC)
     target_link_libraries(perflow_mpi_adaptive_sampler PRIVATE
         perflow_sampling MPI::MPI_CXX unwind ${CMAKE_DL_LIBS} rt)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_libraries(perflow_mpi_adaptive_sampler PRIVATE unwind-${CMAKE_SYSTEM_PROCESSOR})
+    endif()
     set_target_properties(perflow_mpi_adaptive_sampler PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 

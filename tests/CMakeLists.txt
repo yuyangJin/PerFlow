@@ -42,6 +42,12 @@ target_link_libraries(perflow_tests
     GTest::gtest_main
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(perflow_tests PRIVATE test_stack_snapshot.cpp test_phase_function_map.cpp)
+    target_link_libraries(perflow_tests PRIVATE unwind unwind-${CMAKE_SYSTEM_PROCESSOR} ${CMAKE_DL_LIBS})
+    target_link_options(perflow_tests PRIVATE -rdynamic)
+endif()
+
 # Enable testing
 include(GoogleTest)
 gtest_discover_tests(perflow_tests)

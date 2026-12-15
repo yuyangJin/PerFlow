@@ -1,3 +1,2 @@
 *.sh text eol=lf
 *.sbatch text eol=lf
-tools/perflow-record.in text eol=lf
