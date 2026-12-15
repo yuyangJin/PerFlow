@@ -29,6 +29,7 @@ option(PERFLOW_BUILD_TESTS "Build unit tests" ON)
 option(PERFLOW_BUILD_EXAMPLES "Build example programs" ON)
 option(PERFLOW_BUILD_PYTHON "Build Python bindings" OFF)
 option(PERFLOW_ENABLE_SANITIZERS "Enable address and undefined behavior sanitizers" OFF)
+include(GNUInstallDirs)
 
 # Sanitizers for development
 if(PERFLOW_ENABLE_SANITIZERS)
@@ -206,6 +207,31 @@ if(MPI_FOUND)
     set_target_properties(perflow_mpi_comm_sampler PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
     )
+endif()
+
+# Standalone POSIX timer sampler loaded into each MPI rank with LD_PRELOAD.
+# Keep it separate from the legacy timer/PMU implementations.
+if(MPI_FOUND)
+    add_library(perflow_mpi_adaptive_sampler SHARED
+        src/sampler/mpi_sampler_adaptive.cpp
+        src/sampler/mpi_init_setup.cpp
+    )
+    target_compile_definitions(perflow_mpi_adaptive_sampler PRIVATE PIC)
+    target_link_libraries(perflow_mpi_adaptive_sampler PRIVATE
+        perflow_sampling MPI::MPI_CXX unwind ${CMAKE_DL_LIBS} rt)
+    set_target_properties(perflow_mpi_adaptive_sampler PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+
+    configure_file(tools/perflow-record.in
+        "${CMAKE_BINARY_DIR}/generated/perflow-record" @ONLY)
+    file(COPY "${CMAKE_BINARY_DIR}/generated/perflow-record"
+        DESTINATION "${CMAKE_BINARY_DIR}/bin"
+        FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                         GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+    install(TARGETS perflow_mpi_adaptive_sampler
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Runtime)
+    install(PROGRAMS "${CMAKE_BINARY_DIR}/bin/perflow-record"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Runtime)
 endif()
 
 # Tests

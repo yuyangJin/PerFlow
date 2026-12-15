@@ -1,0 +1,168 @@
+{
+  "passed": true,
+  "ranks": [
+    {
+      "rank": 0,
+      "raw_samples": 1114,
+      "weighted_samples": 16864,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1050
+      },
+      "dynamic_rate": true
+    },
+    {
+      "rank": 1,
+      "raw_samples": 1115,
+      "weighted_samples": 16880,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1051
+      },
+      "dynamic_rate": true
+    },
+    {
+      "rank": 2,
+      "raw_samples": 1114,
+      "weighted_samples": 16864,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1050
+      },
+      "dynamic_rate": true
+    },
+    {
+      "rank": 3,
+      "raw_samples": 1114,
+      "weighted_samples": 16864,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1050
+      },
+      "dynamic_rate": true
+    },
+    {
+      "rank": 4,
+      "raw_samples": 1115,
+      "weighted_samples": 16880,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1051
+      },
+      "dynamic_rate": true
+    },
+    {
+      "rank": 5,
+      "raw_samples": 1115,
+      "weighted_samples": 16880,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1051
+      },
+      "dynamic_rate": true
+    },
+    {
+      "rank": 6,
+      "raw_samples": 1113,
+      "weighted_samples": 16848,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1049
+      },
+      "dynamic_rate": true
+    },
+    {
+      "rank": 7,
+      "raw_samples": 1114,
+      "weighted_samples": 16864,
+      "levels": {
+        "samples_at_level_0": 64,
+        "samples_at_level_4": 1050
+      },
+      "dynamic_rate": true
+    }
+  ],
+  "probes": {
+    "probe-init": [
+      {
+        "rank": 0,
+        "raw_samples": 258,
+        "weighted_samples": 592,
+        "levels": {
+          "samples_at_level_0": 64,
+          "samples_at_level_1": 128,
+          "samples_at_level_2": 64,
+          "samples_at_level_3": 2
+        },
+        "dynamic_rate": true
+      },
+      {
+        "rank": 1,
+        "raw_samples": 230,
+        "weighted_samples": 600,
+        "levels": {
+          "samples_at_level_0": 64,
+          "samples_at_level_1": 64,
+          "samples_at_level_2": 102
+        },
+        "dynamic_rate": true
+      }
+    ],
+    "probe-thread": [
+      {
+        "rank": 0,
+        "raw_samples": 230,
+        "weighted_samples": 600,
+        "levels": {
+          "samples_at_level_0": 64,
+          "samples_at_level_1": 64,
+          "samples_at_level_2": 102
+        },
+        "dynamic_rate": true
+      },
+      {
+        "rank": 1,
+        "raw_samples": 231,
+        "weighted_samples": 604,
+        "levels": {
+          "samples_at_level_0": 64,
+          "samples_at_level_1": 64,
+          "samples_at_level_2": 103
+        },
+        "dynamic_rate": true
+      }
+    ],
+    "probe-fortran": [
+      {
+        "rank": 0,
+        "raw_samples": 124,
+        "weighted_samples": 304,
+        "levels": {
+          "samples_at_level_0": 64,
+          "samples_at_level_2": 60
+        },
+        "dynamic_rate": true
+      },
+      {
+        "rank": 1,
+        "raw_samples": 125,
+        "weighted_samples": 308,
+        "levels": {
+          "samples_at_level_0": 64,
+          "samples_at_level_2": 61
+        },
+        "dynamic_rate": true
+      }
+    ]
+  },
+  "application_baseline_s": 16.519294,
+  "application_sampled_s": 16.863408,
+  "application_overhead_pct": 2.083103551519816,
+  "launch_baseline_s": 16.91,
+  "launch_sampled_s": 17.28,
+  "launch_overhead_pct": 2.188054405677109,
+  "overhead_definition": "Separate application evolution interval and launch-to-exit wall time including export; one pair only",
+  "application_source_modified": false,
+  "probe_linked_to_perflow": false,
+  "sampler_library_sha256": "fb207b3429be335c2cd819ab0ee8590165f6d2835c50f75bce00382d7e6b80b8"
+}
