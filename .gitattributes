@@ -1,2 +1,5 @@
 *.sh text eol=lf
 *.sbatch text eol=lf
+
+# Preserve frozen backend bytes, including original mixed line endings.
+examples/modelling/backends/** -text

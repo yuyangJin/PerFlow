@@ -33,3 +33,14 @@ python/perflow/*.pyd
 # NPB benchmark workspace and results
 tests/npb_benchmark/npb_workspace/
 tests/npb_benchmark/npb_results/
+
+# Prepared model-demo data and local cluster configuration
+/training-archives/
+/training-archives
+/results/modelling/
+/results/
+/modelling.env
+/sampling.env
+/results/adaptive/
+/sampling-*.out
+/sampling-*.err
