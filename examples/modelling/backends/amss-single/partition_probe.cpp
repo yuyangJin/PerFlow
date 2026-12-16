@@ -21,7 +21,8 @@ double now(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv
 struct Event{std::string f;double work=0,wall=0;uint64_t instructions=0,bytes=0,site=0,request=0;int peer=-1,tag=0,root=-1;std::vector<uint64_t> done;};
 struct Total{uint64_t calls=0,bytes=0;double wall=0;};
 std::vector<Event> events;std::map<std::string,Total> totals;
-std::map<MPI_Fint,uint64_t> pending;uint64_t next_id=0,last_count=0;
+struct PendingRequest { const MPI_Request* slot; MPI_Fint handle; };
+std::map<uint64_t,PendingRequest> pending;uint64_t next_id=0,last_count=0;
 int rank=-1,fd=-1;bool active=false,valid=true,counter_valid=false;
 double origin=0,last=0,compute=0,observer=0;
 uint64_t count(){
@@ -62,8 +63,23 @@ struct Scope{
   }
   ~Scope(){end();}
 };
-uint64_t identity(MPI_Request r){if(r==MPI_REQUEST_NULL)return 0;auto it=pending.find(PMPI_Request_c2f(r));if(it==pending.end()){valid=false;return 0;}return it->second;}
-void completed(uint64_t id){if(!id)return;for(auto i=pending.begin();i!=pending.end();++i)if(i->second==id){pending.erase(i);return;}valid=false;}
+// Some MPI implementations reuse a completed eager-send handle before Waitall.
+// Match its original request slot; copied requests require an unambiguous handle.
+uint64_t identity(const MPI_Request* slot){
+  const MPI_Fint handle=PMPI_Request_c2f(*slot);
+  uint64_t candidate=0;
+  int matches=0;
+  for(const auto& item:pending){
+    if(item.second.handle!=handle)continue;
+    if(item.second.slot==slot)return item.first;
+    candidate=item.first;
+    ++matches;
+  }
+  if(matches==1)return candidate;
+  valid=false;
+  return 0;
+}
+void completed(uint64_t id){if(!pending.erase(id))valid=false;}
 void output(){
   double finish=now();auto value=count();Event tail;tail.f="TAIL";tail.work=finish-last;tail.instructions=value>=last_count?value-last_count:0;
   compute+=tail.work;active=false;
@@ -94,18 +110,18 @@ int MPI_Finalize(){output();return PMPI_Finalize();}
 int MPI_Comm_split(MPI_Comm c,int color,int key,MPI_Comm* n){valid=false;return PMPI_Comm_split(c,color,key,n);}
 int MPI_Isend(const void* b,int n,MPI_Datatype t,int p,int tag,MPI_Comm c,MPI_Request* r){D("Isend",n,t);comm(c);s.e.peer=p;s.e.tag=tag;s.begin();int rc=PMPI_Isend(b,n,t,p,tag,c,r);s.end();
 #ifndef AMSS_REFERENCE
-  if(*r!=MPI_REQUEST_NULL){auto id=++next_id;pending[PMPI_Request_c2f(*r)]=id;events.back().request=id;}else valid=false;
+  if(*r!=MPI_REQUEST_NULL){auto id=++next_id;pending[id]={r,PMPI_Request_c2f(*r)};events.back().request=id;}else valid=false;
 #endif
   // Request bookkeeping is observer work, not the application's next gap.
   double leave=now();observer+=leave-last;last_count=count();last=leave;return rc;}
 int MPI_Irecv(void* b,int n,MPI_Datatype t,int p,int tag,MPI_Comm c,MPI_Request* r){D("Irecv",n,t);comm(c);if(p<0)valid=false;s.e.peer=p;s.e.tag=tag;s.begin();int rc=PMPI_Irecv(b,n,t,p,tag,c,r);s.end();
 #ifndef AMSS_REFERENCE
-  if(*r!=MPI_REQUEST_NULL){auto id=++next_id;pending[PMPI_Request_c2f(*r)]=id;events.back().request=id;}else valid=false;
+  if(*r!=MPI_REQUEST_NULL){auto id=++next_id;pending[id]={r,PMPI_Request_c2f(*r)};events.back().request=id;}else valid=false;
 #endif
   double leave=now();observer+=leave-last;last_count=count();last=leave;return rc;}
 int MPI_Waitall(int n,MPI_Request r[],MPI_Status st[]){S("Waitall");
 #ifndef AMSS_REFERENCE
-  for(int i=0;i<n;++i)if(r[i]!=MPI_REQUEST_NULL)s.e.done.push_back(identity(r[i]));
+  for(int i=0;i<n;++i)if(r[i]!=MPI_REQUEST_NULL)s.e.done.push_back(identity(&r[i]));
 #endif
   s.begin();int rc=PMPI_Waitall(n,r,st);s.end();
 #ifndef AMSS_REFERENCE

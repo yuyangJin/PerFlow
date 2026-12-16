@@ -387,7 +387,7 @@ def train(directories, cores_per_domain):
     return model,prototypes
 
 
-def predict(model,prototypes,processes):
+def predict(model,prototypes,processes,expand_rounds=None,phase_cost_factor=None):
     import math
     if processes in model['training_processes']: raise ValueError('Prediction target must be held out')
     layout=model.get('placements',{}).get(str(processes))
@@ -409,9 +409,21 @@ def predict(model,prototypes,processes):
         values=[predict_cost(model['phases'][event['phase']]['cost'],event['compute_instructions'],event['compute_cache_misses'],
                             load) if event['phase'] not in mixed_unit_costs else
                 mixed_unit_costs[event['phase']]*event['compute_instructions'] for event in events]
+        if phase_cost_factor is not None:
+            factors={phase:phase_cost_factor(phase,load,rank) for phase in quantities[rank]}
+            values=[value*factors[e['phase']] for value,e in zip(values,events)]
         values=apply_variability(values,[e['phase'] for e in events],[e['compute_instructions'] for e in events],
                                  variability_profiles_for_role(model,role),rank)
         costs.append(values)
+    if expand_rounds is not None:
+        for rank in range(processes):
+            traces[rank],costs[rank]=expand_rounds(traces[rank],costs[rank])
+            totals=collections.defaultdict(lambda:dict(instructions=0.,cache_misses=0.))
+            for event in traces[rank]:
+                phase=totals[event['phase']]
+                phase['instructions']+=event['compute_instructions']
+                phase['cache_misses']+=event['compute_cache_misses']
+            quantities[rank]=dict(totals)
     def compute(rank,event):
         return costs[rank][event['event']-1]
     def api(rank,event):

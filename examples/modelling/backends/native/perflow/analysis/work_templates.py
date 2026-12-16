@@ -64,7 +64,7 @@ def phase_keys(directory, rank):
     for _ in range(count):
         base,end,executable,length,reserved=struct.unpack_from('<QQB7xII',raw,offset)
         offset+=32; name=raw[offset:offset+length].decode(); offset+=length
-        if executable and pathlib.Path(name).name=='lulesh2.0': mappings.append((base,end))
+        if executable and pathlib.Path(name).name in ('lulesh2.0','application'): mappings.append((base,end))
     if not mappings: raise ValueError('LULESH executable mapping missing')
     keys={}
     for line in prefix.with_suffix('.ctx.txt').read_text().splitlines():

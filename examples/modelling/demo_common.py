@@ -121,7 +121,9 @@ def mpi(processes,hostfile,nodes):
 
 
 def submit(stage,args,case,configuration=None):
-    if stage=='model':
+    if stage=='rounds':
+        nodes,processes,cores=1,1,4
+    elif stage=='model':
         nodes,processes=(4,256) if case=='amss-multi' and getattr(args,'amss_predictor','mpi')=='mpi' else (1,1)
         cores=1 if nodes>1 else args.workers
     else:nodes,processes,cores=configuration['nodes'],configuration['processes'],1

@@ -45,10 +45,14 @@ def main():
         if args.case=='lulesh-single' and args.target_steps!=300:raise ValueError('Single-node LULESH model only supports 300 iterations')
         if args.target_steps<2:raise ValueError('At least two target iterations required')
         configuration['target_steps']=args.target_steps
+    if args.case=='lulesh-single' and args.target_processes is None:
+        args.target_processes=8
     if args.target_processes:
         if args.case!='lulesh-single' and args.target_processes!=configuration['processes']:raise ValueError('This model does not extrapolate rank count')
         if round(args.target_processes**(1/3))**3!=args.target_processes:raise ValueError('LULESH process count must be cubic')
         configuration['processes']=args.target_processes
+    if args.case=='lulesh-single':
+        configuration['training_processes']=[p for p in configuration['training_processes'] if p!=configuration['processes']]
     activate_backend(args.case);inputs=output/'inputs';collection=inputs/'collection'
     stats={}
     if 'prepared_raw_training' in manifest:stats['prepared_raw_training']=manifest['prepared_raw_training']
