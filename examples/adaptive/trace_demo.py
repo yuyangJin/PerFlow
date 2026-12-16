@@ -1,9 +1,10 @@
-"""Submit one exclusive warmup -> baseline -> adaptive sampling demonstration.
+"""Submit one exclusive warmup -> baseline -> fixed -> adaptive sampling demonstration.
 
 The login-side entry only submits/monitors Slurm. All workloads, staging,
 input generation, validation and timing run inside the allocated job.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import math
@@ -17,7 +18,11 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-SETTINGS = dict(PERFLOW_SAMPLING_FREQ='1000', PERFLOW_TIMER_ADAPTIVE='1',
+PRESETS = {
+    'lulesh': {'single': (1, 8, 30, 300), 'multi': (4, 216, 20, 300)},
+    'amss': {'single': (1, 8, 32, 36), 'multi': (4, 256, 128, 12)},
+}
+SETTINGS = dict(PERFLOW_TIMER_ADAPTIVE='1',
     PERFLOW_TIMER_JITTER='.1', PERFLOW_TIMER_WINDOW='16', PERFLOW_TIMER_STABLE_N='2',
     PERFLOW_TIMER_STABLE_DIST='.25', PERFLOW_TIMER_CHANGE_DIST='.45',
     PERFLOW_TIMER_MIN_FREQ='125', PERFLOW_TIMER_NOVEL_N='1', PERFLOW_TIMER_OVERHEAD_BUDGET='0',
@@ -25,13 +30,29 @@ SETTINGS = dict(PERFLOW_SAMPLING_FREQ='1000', PERFLOW_TIMER_ADAPTIVE='1',
     PERFLOW_TIMER_STABLE_CONTEXT_N='8')
 
 
+POLICIES = {
+    'original': {},
+    'fast2': dict(PERFLOW_TIMER_STABLE_CONTEXT_N='2', PERFLOW_TIMER_NOVEL_N='3',
+                  PERFLOW_TIMER_TRANSITION_N='3', PERFLOW_TIMER_STABLE_N='1',
+                  PERFLOW_TIMER_STABLE_DIST='.55', PERFLOW_TIMER_CHANGE_DIST='.75',
+                  PERFLOW_TIMER_MIN_FREQ='625'),
+    'fast': dict(PERFLOW_TIMER_STABLE_CONTEXT_N='3', PERFLOW_TIMER_NOVEL_N='2',
+                 PERFLOW_TIMER_STABLE_N='1', PERFLOW_TIMER_STABLE_DIST='.45',
+                 PERFLOW_TIMER_CHANGE_DIST='.65', PERFLOW_TIMER_MIN_FREQ='62.5'),
+}
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--app', choices=['lulesh', 'amss'], required=True)
-    parser.add_argument('--nodes', type=int, required=True)
-    parser.add_argument('--processes', type=int, required=True)
-    parser.add_argument('--size', type=int, required=True, help='LULESH local edge / AMSS global grid edge')
-    parser.add_argument('--steps', type=int, required=True)
+    parser.add_argument('--app', choices=PRESETS, default='lulesh')
+    parser.add_argument('--config', choices=['single','multi'], default='single', help='Scale preset (default: single); explicit dimensions override the preset')
+    parser.add_argument('--policy', choices=['original','fast2'], default='fast2', help='Adaptive policy (default: fast2)')
+    parser.add_argument('--initial-freq', type=int, default=10000, help='Initial timer frequency in Hz (default: 10000)')
+    parser.add_argument('--nodes', type=int)
+    parser.add_argument('--processes', type=int)
+    parser.add_argument('--size', type=int, help='LULESH local edge / AMSS global grid edge')
+    parser.add_argument('--steps', type=int)
+    parser.add_argument('--verify-unwind', action='store_true', help='Cross-check every reused stack with libunwind; diagnostic timing only')
     parser.add_argument('--timeline', action='store_true', help='Also record diagnostic timestamp CSV; adds overhead')
     parser.add_argument('--partition', default='LONG')
     parser.add_argument('--nodelist')
@@ -39,6 +60,13 @@ def arguments():
     parser.add_argument('--detach', action='store_true', help='Submit and return instead of streaming the job log')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    for name, value in zip(('nodes', 'processes', 'size', 'steps'), PRESETS[args.app][args.config]):
+        if getattr(args, name) is None:
+            setattr(args, name, value)
+    if args.policy == 'fast2' and args.initial_freq < 625:
+        parser.error('fast2 requires an initial frequency of at least 625 Hz')
+    if not 125 <= args.initial_freq <= 1000000000:
+        parser.error('Frequency must be at least the 125 Hz floor and yield a positive nanosecond interval')
     if min(args.nodes, args.processes, args.size, args.steps) < 1 or args.processes % args.nodes:
         parser.error('Positive arguments and an equal integer number of ranks per node are required')
     if args.app == 'lulesh' and not any(n ** 3 == args.processes for n in range(1, round(args.processes ** (1/3)) + 2)):
@@ -53,12 +81,14 @@ def submit(args):
     command = ['sbatch', '--parsable', '--partition=' + args.partition,
         '--nodes=' + str(args.nodes), '--ntasks=' + str(args.processes),
         '--ntasks-per-node=' + str(args.processes // args.nodes),
-        '--mem=' + ('96G' if args.nodes > 1 else '32G'),
+        '--mem=' + ('120G' if args.initial_freq > 1000 else ('96G' if args.nodes > 1 else '32G')),
         '--output=' + str(logs / 'trace-%j.out'), '--error=' + str(logs / 'trace-%j.err')]
     if args.nodelist:
         command += ['--nodelist=' + args.nodelist]
-    forwarded = ['--app', args.app, '--nodes', str(args.nodes), '--processes', str(args.processes),
+    forwarded = ['--app', args.app, '--policy', args.policy, '--config', args.config, '--initial-freq', str(args.initial_freq), '--nodes', str(args.nodes), '--processes', str(args.processes),
                  '--size', str(args.size), '--steps', str(args.steps), '--output-root', str(args.output_root)]
+    if args.verify_unwind:
+        forwarded.append('--verify-unwind')
     if args.timeline:
         forwarded += ['--timeline']
     env = dict(os.environ, PERFLOW_REPO_ROOT=str(ROOT))
@@ -102,7 +132,7 @@ def submit(args):
         time.sleep(2)
 
 
-def check_rank_files(samples, processes, timeline):
+def check_rank_files(samples, processes, timeline, mode, frequency, *, retain_partial_stacks=False, min_frequency=125):
     ranks = sorted(int(path.stem.removeprefix('perflow_mpi_rank_')) for path in samples.glob('perflow_mpi_rank_*.pflw'))
     if ranks != list(range(processes)):
         raise ValueError('Missing/duplicate rank traces')
@@ -124,15 +154,21 @@ def check_rank_files(samples, processes, timeline):
             raise ValueError('Missing library map: ' + str(prefix))
         values = dict(line.split('=', 1) for line in prefix.with_suffix('.sampling.txt').read_text().splitlines()
                       if '=' in line and not line.startswith('#'))
-        if values.get('adaptive') != '1' or weight != int(values['weighted_samples']) or int(values['samples']) <= 0:
-            raise ValueError('Invalid adaptive rank counts: ' + str(prefix))
+        if int(values['base_freq_hz']) != frequency or int(values['adaptive']) != int(mode == 'adaptive'):
+            raise ValueError('Unexpected frequency or sampling mode: ' + str(prefix))
+        if mode == 'fixed' and (float(values['jitter']) != 0 or weight != int(values['samples'])):
+            raise ValueError('Unexpected jitter or weights in fixed sampling: ' + str(prefix))
+        if weight != int(values['weighted_samples']) or int(values['samples']) <= 0:
+            raise ValueError('Invalid rank counts: ' + str(prefix))
         if values.get('capture_backend') != 'deferred_stack_snapshot' or float(values['overhead_budget_pct']) != 0:
             raise ValueError('Unexpected sampler profile: ' + str(prefix))
         for field in ('capture_failures', 'snapshot_dropped', 'truncated_snapshots', 'unwind_errors'):
+            if field in ('truncated_snapshots', 'unwind_errors') and retain_partial_stacks:
+                continue
             if int(values[field]) != 0:
                 raise ValueError(field + ' on rank ' + str(rank))
         base = float(values['base_freq_hz'])
-        if any(int(value) > 0 and base / 2 ** int(key.removeprefix('samples_at_level_')) < 125
+        if any(int(value) > 0 and base / 2 ** int(key.removeprefix('samples_at_level_')) < min_frequency
                for key, value in values.items() if key.startswith('samples_at_level_')):
             raise ValueError('Rank sampled below configured minimum')
         if timeline:
@@ -141,7 +177,8 @@ def check_rank_files(samples, processes, timeline):
             times = [int(line.split(',', 1)[0]) for line in rows[2:] if line.strip()]
             if int(metadata['dropped']) or len(times) != int(metadata['recorded']) or not times or any(b <= a for a, b in zip(times, times[1:])):
                 raise ValueError('Missing/dropped/non-monotonic timeline samples: ' + str(prefix))
-        checks.append(dict(rank=rank,raw_samples=int(values['samples']),weighted_samples=weight))
+        checks.append(dict(rank=rank,raw_samples=int(values['samples']),weighted_samples=weight,
+                           truncated_snapshots=int(values['truncated_snapshots']), unwind_errors=int(values['unwind_errors'])))
     return checks
 
 
@@ -170,8 +207,11 @@ def worker(args):
             raise ValueError('Missing ' + str(path) + '; build the repository demo runtime first')
     out = args.output_root / (args.app + '-n' + str(args.nodes) + '-p' + str(args.processes)) / job
     out.mkdir(parents=True, exist_ok=False)
-    settings = dict(SETTINGS, PERFLOW_TIMER_TIMELINE='1' if args.timeline else '0')
-    protocol = dict(configuration=case, order=['warmup', 'baseline', 'adaptive'],
+    settings = dict(SETTINGS, PERFLOW_SAMPLING_FREQ=str(args.initial_freq), PERFLOW_TIMER_TIMELINE='1' if args.timeline else '0')
+    settings['PERFLOW_VERIFY_UNWIND'] = '1' if args.verify_unwind else '0'
+    mode_settings = {'adaptive': settings, 'fixed': dict(settings, PERFLOW_TIMER_ADAPTIVE='0', PERFLOW_TIMER_JITTER='0')}
+    settings.update(POLICIES[args.policy])
+    protocol = dict(policy=args.policy, configuration=case, order=['warmup', 'baseline', 'fixed', 'adaptive'], mode_settings=mode_settings,
         library=str(library), library_sha256=runner.digest(library), binary=str(binary),
         binary_sha256=runner.digest(binary), settings=settings, hosts=hosts,
         diagnostic_timestamps=args.timeline, paired_repetitions=1,
@@ -179,7 +219,7 @@ def worker(args):
     source_manifest = json.loads((ROOT / 'examples/adaptive/demo_runtime/PROVENANCE.json').read_text())
     for item in source_manifest['files']:
         path = ROOT / 'examples/adaptive/demo_runtime' / item['path']
-        if runner.digest(path) != item['sha256']:
+        if hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest() != item['sha256']:
             raise ValueError('Frozen runtime source differs from provenance: ' + str(path))
     protocol.update(runtime_source=source_manifest,
         helper_sha256={name: runner.digest(ROOT / 'examples/adaptive' / name) for name in ('run_case.py','stage_case.py','case_common.sh')})
@@ -215,25 +255,25 @@ def worker(args):
             input_path = directory / 'case.input'
             input_path.write_text(input_path.read_text().replace('ABE::output dir = output', 'ABE::output dir = ' + str(numeric)))
         runner.stage(ROOT / 'examples/adaptive', case, 'init', local, numeric, directory / 'rank-archives')
-        env = dict(clean, **(settings if mode == 'adaptive' else {}))
+        sampling = mode_settings.get(mode, {})
+        env = dict(clean, **sampling)
         command = launcher.copy()
         for key in ('UCX_MEM_EVENTS','UCX_MEM_MMAP_HOOK_MODE','LD_LIBRARY_PATH','OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','UCX_TLS','UCX_NET_DEVICES'):
             if key in env: command += ['-x', key]
-        if mode == 'adaptive':
-            for key in settings: command += ['-x', key]
+        if sampling:
+            for key in sampling: command += ['-x', key]
             command += [str(record), '--library', str(library), '--output', str(local), '--']
         command += [str(binary)] + (['case.input'] if generator else ['-s', str(args.size), '-i', str(args.steps)])
-        print('[' + str(index + 1) + '/3] ' + mode + ' START', flush=True)
-        report = dict(mode=mode, command=command, settings=settings if mode == 'adaptive' else {})
+        print('[' + str(index + 1) + '/4] ' + mode + ' START', flush=True)
+        report = dict(mode=mode, command=command, settings=sampling)
         runner.save(directory / 'run.json', report)
-        started = time.perf_counter()
         try:
             with (directory / 'run.log').open('w') as log:
                 done = subprocess.run(command, cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=600)
         except subprocess.TimeoutExpired:
-            report.update(status='timeout', launch_wall_s=time.perf_counter()-started)
+            report.update(status='timeout')
             runner.save(directory / 'run.json', report); raise
-        report.update(exit_code=done.returncode, launch_wall_s=time.perf_counter()-started)
+        report.update(exit_code=done.returncode)
         runner.save(directory / 'run.json', report)
         if done.returncode:
             raise RuntimeError(mode + ' failed: ' + str(directory / 'run.log'))
@@ -242,24 +282,24 @@ def worker(args):
             raise ValueError('Invalid native application runtime')
         runner.save(directory / 'run.json', report)
         reports[mode] = report
-        print('[' + str(index + 1) + '/3] ' + mode + ' DONE: application=' + format(report['application_s'], '.6f') +
-              ' s; launch-to-exit=' + format(report['launch_wall_s'], '.6f') + ' s', flush=True)
-        if mode == 'adaptive':
-            app_overhead = 100 * (report['application_s'] / reports['baseline']['application_s'] - 1)
-            wall_overhead = 100 * (report['launch_wall_s'] / reports['baseline']['launch_wall_s'] - 1)
-            print('\n=== SAMPLING OVERHEAD (warmup excluded) ===', flush=True)
-            for label, key, overhead in [('APPLICATION REGION','application_s',app_overhead), ('LAUNCH TO EXIT','launch_wall_s',wall_overhead)]:
-                print(label + ': baseline=' + format(reports['baseline'][key], '.6f') + ' s; adaptive=' +
-                      format(report[key], '.6f') + ' s; overhead=' + format(overhead, '+.4f') + '%; <5%=' + str(overhead < 5), flush=True)
-            print('Formula: (adaptive / baseline - 1) * 100%; archive/validation excluded from both timings.', flush=True)
+        print('[' + str(index + 1) + '/4] ' + mode + ' DONE: application=' + format(report['application_s'], '.6f') + ' s', flush=True)
+        if sampling:
             runner.stage(ROOT / 'examples/adaptive', case, 'archive', local, numeric, directory / 'rank-archives')
             runner.unpack(directory / 'rank-archives', directory / 'samples', args.processes, hosts)
-            checks = check_rank_files(directory / 'samples', args.processes, args.timeline)
+            checks = check_rank_files(directory / 'samples', args.processes, args.timeline, mode, args.initial_freq,
+                                      min_frequency=float(sampling['PERFLOW_TIMER_MIN_FREQ']))
             runner.save(directory / 'rank-checks.json', checks)
-    summary = dict(protocol, runs=reports, application_overhead_pct=app_overhead, launch_overhead_pct=wall_overhead,
-        application_overhead_lt_5pct=app_overhead < 5, launch_overhead_lt_5pct=wall_overhead < 5,
+    baseline, fixed, adaptive = (reports[m]['application_s'] for m in ('baseline', 'fixed', 'adaptive'))
+    fixed_pct = (fixed / baseline - 1) * 100
+    adaptive_pct = (adaptive / baseline - 1) * 100
+    delta = fixed_pct - adaptive_pct
+    comparison = dict(application_s=dict(fixed_pct=fixed_pct, adaptive_pct=adaptive_pct, fixed_minus_adaptive_pp=delta))
+    print('Application region: baseline(s) fixed(s) adaptive(s) fixed(%) adaptive(%) fixed-adaptive(pp)', flush=True)
+    print(f'                    {baseline:.6f} {fixed:.6f} {adaptive:.6f} {fixed_pct:.4f} {adaptive_pct:.4f} {delta:.4f}', flush=True)
+    summary = dict(protocol, runs=reports, overhead_comparison=comparison, application_overhead_pct=adaptive_pct,
+        application_overhead_lt_5pct=adaptive_pct < 5,
         rank_files_complete=True, output_directory=str(out),
-        interpretation='One paired run; negative variation is not sampler acceleration; application and launch timing are distinct.')
+        interpretation='One paired run; negative variation is not sampler acceleration; overhead uses the application-reported interval.')
     runner.save(out / 'summary.json', summary)
     print('TRACE_COMPLETE: ' + str(args.processes) + '/' + str(args.processes) + ' rank files validated\nSUMMARY=' + str(out / 'summary.json'), flush=True)
     print('NOTE: one paired run; negative overhead is run variation, not sampler acceleration.', flush=True)

@@ -83,7 +83,7 @@ constexpr int kDefaultSamplingFreq = 1000;
 constexpr size_t kMaxCallStackDepth = 100;
 
 /// Hash map capacity for storing samples
-constexpr size_t kSampleMapCapacity = 10000;
+constexpr size_t kSampleMapCapacity = 65536;
 
 /// Signal to use for timer (SIGRTMIN is recommended for POSIX timers)
 #define SAMPLING_SIGNAL SIGRTMIN
@@ -130,7 +130,6 @@ static TimerController* g_controller = nullptr;
 static bool g_dynamic = false;
 static uint64_t g_capture_failures = 0;
 static std::unique_ptr<StackSnapshotStore> g_snapshots;
-static double g_deferred_unwind_s = 0;
 
 /// Random numbers for the jitter (created together with the controller)
 static Xorshift64* g_rng = nullptr;
@@ -161,7 +160,7 @@ static bool g_window_log_enabled = false;
 struct TimelineRecord {
     uint64_t time_ns, phase_key, cost_ns, stack_hash, pc, level;
 };
-constexpr size_t kMaxTimelineRecords = 65536;
+constexpr size_t kMaxTimelineRecords = 327680;
 static std::unique_ptr<TimelineRecord[]> g_timeline;
 static size_t g_timeline_size = 0;
 static uint64_t g_timeline_dropped = 0;
@@ -340,10 +339,11 @@ static void write_sampling_stats(const char* output_dir, const char* output_file
                  (unsigned long long)g_phase_fallback_samples);
     std::fprintf(f, "capture_backend=deferred_stack_snapshot\ncapture_failures=%llu\n",
                  (unsigned long long)g_capture_failures);
-    std::fprintf(f, "snapshot_bytes=%zu\nsnapshot_dropped=%llu\ntruncated_snapshots=%llu\nunwind_errors=%llu\ndeferred_unwind_s=%.6f\n",
+    std::fprintf(f, "snapshot_bytes=%zu\nsnapshot_dropped=%llu\ntruncated_snapshots=%llu\nunwind_errors=%llu\n",
                  kSnapshotBytes, (unsigned long long)g_snapshots->dropped(),
                  (unsigned long long)g_snapshots->truncated(),
-                 (unsigned long long)g_snapshots->unwind_errors(), g_deferred_unwind_s);
+                 (unsigned long long)g_snapshots->unwind_errors());
+    std::fprintf(f, "unwind_cache_hits=%llu\n", (unsigned long long)g_snapshots->cache_hits());
     std::fprintf(f, "rate_limit=minimum_frequency\ntransition_samples=%u\n", cfg.transition_samples);
     std::fprintf(f, "stable_context_samples=%u\n", cfg.stable_context_samples);
     std::fprintf(f, "jitter=%.3f\n", cfg.jitter);
@@ -547,7 +547,6 @@ static void finalize_sampler() {
     }
     const uint64_t elapsed_ns = monotonic_ns() - g_start_ns;
     if (g_snapshots && g_samples) {
-        const uint64_t unwind_start = monotonic_ns();
         g_snapshots->prepare_unwind();
         for (size_t i = 0; i < g_snapshots->size(); ++i) {
             const auto& snapshot = (*g_snapshots)[i];
@@ -559,7 +558,6 @@ static void finalize_sampler() {
             if (g_timeline) record_timeline(snapshot.time_ns, snapshot.phase_key, snapshot.cost_ns,
                 stack, stack.frame(0), snapshot.level);
         }
-        g_deferred_unwind_s = (monotonic_ns() - unwind_start) / 1e9;
     }
 
     // Use the rank captured during MPI_Init
@@ -609,11 +607,6 @@ static void finalize_sampler() {
             } else {
                 std::fprintf(stderr, "[PerFlow adaptive] Cannot write timeline: %s\n", timeline_path.c_str());
             }
-        }
-
-        // What the rate control did (only when it was active)
-        if (g_controller != nullptr) {
-            write_sampling_stats(output_dir, output_filename, elapsed_ns);
         }
 
         // Export data
@@ -673,6 +666,7 @@ static void finalize_sampler() {
                 }
             }
         }
+        if (g_controller) write_sampling_stats(output_dir, output_filename, elapsed_ns);
     }
 
     // Clean up sample storage

@@ -110,3 +110,8 @@ sbatch preload_check.sbatch
 见 [TRACE_DEMO.md](TRACE_DEMO.md)。支持 LULESH/AMSS、节点数/进程数/规模/步数参数，
 仓库内包含可重建的125Hz策略版本，不需要引用临时试验目录。
 
+## 固定与自适应热点占比饼图
+
+新增离线双饼图、共享函数颜色、逐函数占比差及TV解释，支持LULESH/AMSS六种已测策略。
+已有trace统计通过Slurm，未追加应用运行；渲染图像使用已生成的JSON。
+源码、复现步骤与验证记录见 [SHARE_PIES.md](SHARE_PIES.md)。

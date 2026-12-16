@@ -37,11 +37,11 @@ def relative_addresses(frames, mappings, binary):
     return result
 
 
-def timer_profile(directory, binary, ranks):
+def timer_profile(directory, binary, ranks, first_rank=0, symbolizer=None):
     ranks_data = []
     addresses = set()
     raw = 0
-    for rank in range(ranks):
+    for rank in range(first_rank, first_rank + ranks):
         prefix = directory/f'perflow_mpi_rank_{rank}'
         entries = read_samples(prefix.with_suffix('.pflw'))
         mappings = library_map(prefix.with_suffix('.libmap'))
@@ -66,7 +66,8 @@ def timer_profile(directory, binary, ranks):
             in_mpi = any(m['base']<=pc<m['end'] for pc in frames for m in mpi_mappings)
             converted.append((app,weight,in_mpi))
         ranks_data.append(converted)
-    symbolizer = Symbolizer()
+    if symbolizer is None:
+        symbolizer = Symbolizer()
     symbols = symbolizer.resolve(binary,addresses)
     functions = collections.Counter()
     contexts = collections.Counter()

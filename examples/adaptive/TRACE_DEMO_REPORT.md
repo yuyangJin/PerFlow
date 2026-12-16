@@ -1,5 +1,22 @@
 # 参数化采集入口验证
 
+## 125 Hz 策略的退出展开优化
+
+kp101 独占，LULESH 8 rank，局部 30³、300 步。每个作业独立执行 warmup、无采样基线、在线采样。普通模式的墙钟包含本地 trace 写完和 MPI 退出，随后进行归档。降频和升频规则沿用 7872。
+
+| 普通采集作业 | 改动 | 应用开销 | 启动至退出开销 |
+|---|---|---:|---:|
+| 7920 | 原始演示入口 | 2.0002% | 10.5788% |
+| 8312 | 按展开时实际读取的寄存器及栈字复用完整栈 | 1.5772% | 5.3332% |
+| 8316 | 改进缓存索引及只读映射查找 | 1.7124% | 5.3334% |
+| 8321 | 连续存储实际捕获的栈字节，ARM64 仅复制展开器使用的寄存器 | 0.9309% | 4.7295% |
+
+8321 的无采样 / 采样墙钟为 16.935294 / 17.736244 秒。单 rank 初始化为 13.3–13.7 ms，退出展开及聚合为 0.461–0.656 秒，trace 文件导出为 0.45–2.16 ms（单列的采样统计文件写入和清理仍计入总墙钟）。各 rank 并行运行。8/8 rank 输出通过检查。
+
+8322 在独立作业中使用 `--verify-unwind`，对全部 68,867 个缓存命中重新走 libunwind，每个栈的深度和逐帧地址均一致。共 116,476 个样本，8 rank 的捕获失败、丢弃、截断、展开错误均为零。8323 汇总逐 rank 证据。8321 为普通计时单次配对；本轮未测固定频率 TV、AMSS 或四节点。历史原版可从 bb2fcea 复现。
+
+8310 在运行应用前因源码行尾与历史 SHA256 不一致退出，原始错误为 `ValueError: Frozen runtime source differs from provenance: /A/u/shuixr/PerFlow/results/adaptive/share-source/examples/adaptive/demo_runtime/include/sampling/adaptive_sampling.h`。当前清单与校验统一按 LF 计算。
+
 分支：adaptive，未 commit/push。应用不修改，原采样器实现保留。源码、构建入口和参数命令见 [TRACE_DEMO.md](TRACE_DEMO.md)。
 
 - 构建作业 **7919**：COMPLETED / 0:0，从仓库 `examples/adaptive/demo_runtime` 编译到 `build/adaptive-demo`。有既有 `_GNU_SOURCE` 重定义与 libunwind GNU 扩展的编译警告，原日志保留为仓库根目录 `trace-demo-build-7919.out/.err`。

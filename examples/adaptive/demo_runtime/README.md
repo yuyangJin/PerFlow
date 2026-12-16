@@ -1,11 +1,13 @@
-# Frozen 125 Hz demonstration runtime
+# 125 Hz demonstration runtime
 
-This source snapshot preserves the function-range / deferred-stack sampler used
-in build 7872 and application checks 7873–7874. It uses a minimum nominal
-frequency, without a cost-budget rate cap. The original sampler implementation
-and policies elsewhere in the repository remain available.
+The sampling policy comes from build 7872 and application checks 7873 and 7874.
+The earlier runtime is archived at adaptive commit bb2fcea. The current
+ARM64 runtime packs captured stack bytes and reuses a completed unwind only
+when the sampled inputs consulted during that unwind match. Pass
+`--verify-unwind` to trace_demo.py to independently walk every cache hit
+and compare all frame PCs. Use the ordinary run for timing.
 
-`PROVENANCE.json` records the source snapshot and the SHA256 of every copied
+`PROVENANCE.json` records the source snapshot and the LF-normalized SHA256 of every listed
 source file. The snapshot is compiled from this directory, without fetching
 code or referring to a temporary experiment directory. The demo runner selects
 the explicit 1000 Hz base / 125 Hz floor / 8 stable-context samples / 2 transition
