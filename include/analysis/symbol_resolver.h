@@ -270,6 +270,7 @@ struct SymbolResolver::Impl {
   bool debug_mode;
   
   // Symbol cache
+  mutable std::mutex cache_mutex;
   mutable std::unordered_map<CacheKey, SymbolInfo, CacheKeyHash> cache;
   mutable size_t cache_hits;
   mutable size_t cache_misses;
@@ -580,6 +581,7 @@ inline SymbolInfo SymbolResolver::resolve(const std::string& library_path,
   
   // Check cache first
   if (impl_->enable_cache) {
+    std::lock_guard<std::mutex> lock(impl_->cache_mutex);
     CacheKey key(library_path, offset);
     auto it = impl_->cache.find(key);
     if (it != impl_->cache.end()) {
@@ -635,6 +637,7 @@ inline SymbolInfo SymbolResolver::resolve(const std::string& library_path,
   
   // Cache the result
   if (impl_->enable_cache) {
+    std::lock_guard<std::mutex> lock(impl_->cache_mutex);
     CacheKey key(library_path, offset);
     impl_->cache[key] = result;
   }
@@ -643,12 +646,14 @@ inline SymbolInfo SymbolResolver::resolve(const std::string& library_path,
 }
 
 inline void SymbolResolver::clear_cache() noexcept {
+  std::lock_guard<std::mutex> lock(impl_->cache_mutex);
   impl_->cache.clear();
   impl_->cache_hits = 0;
   impl_->cache_misses = 0;
 }
 
 inline SymbolResolver::CacheStats SymbolResolver::get_cache_stats() const noexcept {
+  std::lock_guard<std::mutex> lock(impl_->cache_mutex);
   return CacheStats{
     impl_->cache_hits,
     impl_->cache_misses,

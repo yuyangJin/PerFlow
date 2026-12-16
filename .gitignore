@@ -13,6 +13,10 @@ _codeql_detected_source_root
 *.libmap.txt
 
 # Visualization outputs
+# Machine-local analysis configuration and generated run evidence
+/analysis.env
+/results/
+
 *.dot
 *.pdf
 

@@ -1,5 +1,17 @@
 ## PerFlow Call Tree Viewer
 
+入口保持为 [index.html](index.html)。在原调用树、节点详情、进程占比、均衡图拖拽融合、
+可扩展性调用树和函数趋势基础上，新增「硬件性能分析」面板。
+可按原方式加载调用树文件，也可单独导入脚本输出的 `bottlenecks.json`，一次载入该次分析。
+脚本导出的 `report.html` 内嵌原页面、样式、脚本与本次数据，可直接离线打开。
+构建、采集、校准及分析复现见 [examples/analysis/README.md](../examples/analysis/README.md)。
+
+硬件面板支持应用/规模选择、IPC/MPKI/指令数/周期数/计算成本等指标切换、逐 rank 图表、
+覆盖率、诊断判据和 CSV 导出。点击硬件柱或表格 rank，与上方调用树的单进程占比联动。
+选择调用树节点时，硬件面板明确说明数据覆盖进程计算区间，不将进程指标当成逐函数计数。
+缺少 PMU 记录的 trace 仍可完整使用原有功能，硬件面板只显示缺失说明。
+单独加载调用树与硬件报告时会核对调用路径、节点和样本计数，避免串用不同 trace。
+
 纯静态页面，用于可视化 `perflow_post_analysis --json` 等导出的数据：
 
 - `calltree.json`：调用树（可逐层展开）与右侧节点详情
@@ -18,7 +30,7 @@ path/to/perflow_post_analysis --json path/to/json_output_directory
 2) 用静态服务器打开（避免浏览器本地文件跨域限制）：
 
 ```bash
-cd examples/web_viewer
+cd web_viewer
 python3 -m http.server 8000
 ```
 

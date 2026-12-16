@@ -6,8 +6,30 @@
 #include "analysis/symbol_resolver.h"
 #include <dlfcn.h>
 #include <unistd.h>
+#include <thread>
+#include <vector>
 
 using namespace perflow::analysis;
+
+TEST(SymbolResolverConcurrencyTest, SharedCachePreservesEntriesAndCounts) {
+  SymbolResolver resolver(SymbolResolver::Strategy::kDlAddrOnly, true);
+  constexpr int workers = 8, iterations = 1024, offsets = 64;
+  std::vector<std::thread> threads;
+  for (int worker = 0; worker < workers; ++worker) {
+    threads.emplace_back([&resolver, worker]() {
+      for (int i = 0; i < iterations; ++i) {
+        resolver.resolve("/nonexistent/perflow-concurrency-fixture", (i + worker) % offsets);
+        resolver.get_cache_stats();
+      }
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  const auto stats = resolver.get_cache_stats();
+  EXPECT_EQ(stats.hits + stats.misses, workers * iterations);
+  EXPECT_EQ(stats.size, offsets);
+  resolver.clear_cache();
+  EXPECT_EQ(resolver.get_cache_stats().size, 0u);
+}
 
 class SymbolResolverTest : public ::testing::Test {
  protected:

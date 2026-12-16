@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "app": "hpcg",
+      "repository": "https://github.com/hpcg-benchmark/hpcg",
+      "commit": "114602d458d1034faa52b71e4c15aba9b3a17698",
+      "url": "https://codeload.github.com/hpcg-benchmark/hpcg/tar.gz/114602d458d1034faa52b71e4c15aba9b3a17698",
+      "sha256": "7e0ac8bd2a2b120b2b2260aef43130d9f038c4192bbea7cf271468fa8546cc1e",
+      "archive_bytes": 6541415
+    },
+    {
+      "app": "lammps",
+      "repository": "https://github.com/lammps/lammps",
+      "commit": "e410a2816ac79be35d19e4b59cbfc9d7287308ba",
+      "url": "https://codeload.github.com/lammps/lammps/tar.gz/e410a2816ac79be35d19e4b59cbfc9d7287308ba",
+      "sha256": "91b8d3fc137e26b5e2cb69b9b8f3f9a050686bdfc5dcf983e058a5007adf4ce9",
+      "archive_bytes": 141607737
+    },
+    {
+      "app": "sweep3d",
+      "repository": "https://github.com/goyalankit/sweep3d",
+      "commit": "1fe5550b64010cbc8654c3d00eb4a014fab596a3",
+      "url": "https://codeload.github.com/goyalankit/sweep3d/tar.gz/1fe5550b64010cbc8654c3d00eb4a014fab596a3",
+      "sha256": "916c43f08df3c514389fd0860a9fca03b42defc53b7bc50f9ef8759aff433c8f",
+      "archive_bytes": 73736
+    }
+  ],
+  "sweep3d_note": "Use original sweep3d.tar embedded in the pinned mirror, not the modified AMPI driver."
+}

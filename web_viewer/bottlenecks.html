@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PerFlow · 软硬件性能瓶颈分析</title>
+<link rel="stylesheet" href="bottlenecks.css">
+</head>
+<body>
+<header><a class="brand" href="bottlenecks.html">PerFlow<span>性能瓶颈分析</span></a><div><label class="file-button">导入报告 JSON<input id="file" type="file" accept=".json,application/json"></label><a href="index.html">原调用树视图 ↗</a></div></header>
+<div class="shell">
+<aside><div class="eyebrow">应用软件</div><nav id="applications"></nav><div id="coverage" class="aside-note">选择或导入实测报告。</div></aside>
+<main>
+<div class="heading"><div><div class="eyebrow">SOFTWARE & HARDWARE</div><h1 id="title">软硬件性能瓶颈分析</h1><p id="subtitle">导入采集报告，查看函数热点、均衡性、可扩展性与硬件证据。</p></div><label>进程规模<select id="scale"></select></label></div>
+<p id="status" role="status"></p>
+<div id="content" hidden>
+<section id="stats" class="stats"></section>
+<section class="panel"><div class="panel-title"><h2>诊断与证据</h2><span>阈值检测与硬件候选分别标记</span></div><div id="diagnoses" class="diagnoses"></div></section>
+<div class="columns">
+<section class="panel"><div class="panel-title"><h2 id="rank-title">各 rank 计算 / MPI 时间</h2><span id="rank-scope">MPI_Init 返回 → MPI_Finalize 入口</span></div><div id="rank-chart" class="chart"></div><div id="rank-legend" class="legend"><i class="compute"></i>计算区间 <i class="mpi"></i>MPI 调用（含等待）<i class="observer"></i>观察器</div><p id="rank-note" class="note">展示第 1 次采集的完整 rank 数据。计算区间指已包装 MPI 调用之外的区间，可能包含 I/O 和运行库调用。</p></section>
+<section class="panel"><div class="panel-title"><h2 id="trend-title">全程序扩展趋势</h2><button id="reset-function" hidden>返回全程序</button></div><div id="scaling-chart" class="chart"></div><p id="trend-note" class="note"></p><table id="scaling-table"></table></section>
+</div>
+<section class="panel"><div class="panel-title"><h2>硬件性能证据</h2><span>用户态 · 主线程 · MPI 调用外 · 同组 PMU 计数</span></div><div class="columns hardware"><div><h3>指令吞吐 IPC</h3><div id="ipc-chart" class="chart"></div></div><div><h3>每千指令缓存未命中 MPKI</h3><div id="mpki-chart" class="chart"></div></div></div><p id="hardware-note" class="note"></p><div class="table-scroll"><table id="hardware-table"></table></div></section>
+<section class="panel"><div class="panel-title"><h2>函数调用树与热点</h2><div><label>口径<select id="function-mode"><option value="total">含子调用</option><option value="self">自身</option></select></label><button id="expand-tree">展开全部</button><button id="collapse-tree">折叠</button></div></div><p class="note">点击函数可切换右上方趋势；函数按完整调用路径与库区分。百分比表示加权采样占比，具体周期或时间含义由原采集方式决定。</p><div class="table-scroll tree-scroll"><table id="function-tree"></table></div></section>
+<div class="columns"><section class="panel"><div class="panel-title"><h2>MPI 函数分析</h2><span>当前规模所有 rank、所有重复之和</span></div><div class="table-scroll"><table id="mpi-table"></table></div><p class="note">MPI 时间包含等待；payload 是接口逻辑字节数，不是链路流量。未计入 payload 的接口显示的 0 不表示没有网络传输。</p></section><section class="panel"><div class="panel-title"><h2>采集开销</h2><span>每次先运行无采样器基线</span></div><div class="table-scroll"><table id="overhead-table"></table></div><p class="note">应用区间与启动至退出两种口径分别列出。负值只表示配对波动，不表示采集器加速程序。</p></section></div>
+<section class="panel"><div class="panel-title"><h2>复现与数据范围</h2><button id="export-report">导出当前应用报告</button></div><div id="provenance"></div><details><summary>测量口径与边界</summary><ul id="notes"></ul></details><details><summary>原始文件校验清单</summary><div id="evidence" class="table-scroll"></div></details></section>
+</div>
+</main></div>
+<footer>PerFlow · 基于原始测量证据的并行程序分析</footer>
+<script src="bottlenecks-data.js"></script><script src="bottlenecks.js"></script>
+</body></html>

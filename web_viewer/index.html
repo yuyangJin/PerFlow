@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>PerFlow Call Tree Viewer</title>
+    <link rel="stylesheet" href="scalability-tree.css" />
+    <link rel="stylesheet" href="hardware-analysis.css" />
     <style>
       :root{
         --bg:#0b0f14; --panel:#111826; --muted:#8aa0b6; --fg:#e7f0ff;
@@ -224,6 +226,7 @@
       <div class="top">
         <div class="title">
           <h1>PerFlow Call Tree Viewer</h1>
+          <p><a href="#treeRoot">调用树</a> · <a href="#imbalanceChartWrap">均衡性</a> · <a href="#hardwarePanel">硬件分析</a> · <a href="#scalabilityPanel">可扩展性</a></p>
           <p>
             读取 <code>calltree.json</code>（必需）；可选 <code>node_imbalance.json</code> 与 calltree 配合在下方生成各进程占比柱状图；
             可选 <code>scalability.json</code>（多个进程规模的对比）用于可扩展性分析。
@@ -247,6 +250,10 @@
             <input id="scalabilityFile" type="file" accept=".json" />
           </div>
           <div>
+            <label>bottlenecks.json（完整分析报告，可单独导入）</label><br />
+            <input id="hardwareReportFile" type="file" accept=".json" />
+          </div>
+          <div>
             <label>展开深度上限</label><br />
             <input id="maxDepth" type="number" min="1" max="200" value="20" />
           </div>
@@ -262,8 +269,9 @@
           </div>
         </div>
         <div class="hint">
-          也可将 JSON 放在网页同目录，通过静态服务器打开后选择文件并点击「渲染」。
+          原调用树文件按原方式导入；也可单独选择 bottlenecks.json，自动载入调用树、均衡性和已有的硬件分析。导出的单文件报告可直接离线打开。
         </div>
+        <div id="reportCoverage" class="hint"></div>
       </div>
 
       <div class="grid" style="margin-top:14px;">
@@ -327,25 +335,62 @@
         </div>
       </div>
 
-      <div class="panel card" style="margin-top:14px;">
+      <div class="panel card hw-panel" id="hardwarePanel" style="margin-top:14px;">
+        <div class="hw-heading"><h2>硬件性能分析</h2><span id="hardwareSource" class="stats">可导入 bottlenecks.json，显示已有硬件计数及分析依据。</span></div>
+        <div class="row hw-toolbar">
+          <label>应用 <select id="hardwareApp" disabled></select></label>
+          <label>进程规模 <select id="hardwareScale" disabled></select></label>
+          <label>指标 <select id="hardwareMetric"><option value="ipc">IPC · 每周期指令数</option><option value="cache_mpki">MPKI · 每千指令缓存未命中</option><option value="instructions">退休指令数</option><option value="cycles">CPU 周期数</option><option value="cache_misses">通用缓存未命中数</option><option value="instruction_cost_ns">每指令计算成本 / ns</option><option value="compute_s">MPI 外计算区间 / s</option><option value="mpi_s">MPI 调用时间 / s</option></select></label>
+          <label>Rank <select id="hardwareRank"><option value="all">所有进程</option></select></label>
+          <button type="button" id="hardwareExport" disabled>导出当前规模 CSV</button>
+        </div>
+        <div id="hardwareErr" class="err" role="alert"></div>
+        <p id="hardwareEmpty" class="hint">尚未导入硬件分析数据。原调用树和均衡图可独立使用。</p>
+        <div id="hardwareContent" hidden>
+          <div id="hardwareSummary" class="hw-summary"></div>
+          <div class="hw-grid">
+            <div class="hw-box"><h3 id="hardwareChartTitle">各 rank 的 IPC</h3><div id="hardwareChart" class="hw-chart"></div><p class="hint">点击柱或表格行可选择 rank，并联动上方调用树的单进程占比。</p></div>
+            <div class="hw-box"><h3>诊断、判据与建议</h3><div id="hardwareDiagnosis"></div></div>
+          </div>
+          <div class="hw-table-scroll"><table id="hardwareTable" class="hw-table"></table></div>
+          <div id="hardwareNodeContext" class="hw-context"></div>
+          <details class="hw-evidence"><summary>测量口径、校准与数据来源</summary><div id="hardwareEvidence"></div></details>
+        </div>
+      </div>
+
+      <div class="panel card" id="scalabilityPanel" style="margin-top:14px;">
         <h2>可扩展性分析（可选）</h2>
         <p style="color:var(--muted); font-size:12px; margin:0 0 10px;">
           加载 <code>perflow_post_analysis --scalability &lt;目录1&gt; &lt;目录2&gt; … --json</code> 导出的 <code>scalability.json</code>：
-          对比同一程序在不同进程数下的采样结果，按调用路径给出相对理想扩展多花的核时（损失），损失之和等于整个程序的效率损失。
+          对比同一程序在不同进程数下的采样结果，按调用路径展示采集区间相对理想扩展多花的核时。采样归一化结果包含采集影响；完整报告另列无采样器基线，作为程序扩展性主判据。
         </p>
         <div id="scalErr" class="err"></div>
         <div id="scalMeta" class="stats"></div>
         <div id="scalBody" style="display:none; margin-top:10px;">
+          <div class="scal-box" id="scalBaselineBox" hidden style="margin-bottom:14px;">
+            <h3>无采样器基线 · 程序扩展性</h3>
+            <p id="scalBaselineNote" class="hint"></p>
+            <div class="hw-table-scroll"><table id="scalBaselineTable" class="hw-table"></table></div>
+          </div>
+          <div class="scal-box scal-tree-box">
+            <h3>可扩展性调用树</h3>
+            <div class="row">
+              <button type="button" id="scalTreeExpand">展开全部</button>
+              <button type="button" id="scalTreeCollapse">全部折叠</button>
+              <label><input type="checkbox" id="scalTreeSignificant" checked /> 只看含显著瓶颈的分支</label>
+            </div>
+            <p class="hint">点击函数前的箭头逐层展开。含子调用损失用于定位分支；自身损失用于比较函数，父子节点不可重复相加。各规模耗时包含子调用，按原报告墙钟校准后的采样权重计算。</p>
+            <div class="scal-tree-scroll"><table class="scal-table" id="scalTreeTable" aria-label="可展开的可扩展性调用树"></table></div>
+            <div id="scalTreeHint" class="hint"></div>
+          </div>
           <div class="scal-grid">
             <div class="scal-box">
-              <h3>各规模概览</h3>
+              <div class="row scal-trend-heading"><h3 id="scalTrendTitle">各规模概览 · 全程序</h3><button type="button" id="scalTrendReset" disabled>返回全程序</button></div>
+              <div id="scalTrendPath" class="hint">点击右侧函数或上方调用树，查看该调用路径的耗时趋势。</div>
+              <label class="scal-trend-scope">耗时口径 <select id="scalTrendScope" disabled><option value="self">自身耗时</option><option value="inclusive">含子调用耗时</option></select></label>
               <canvas id="scalChart" width="440" height="230" style="width:100%; height:auto;"></canvas>
-              <div class="legend">
-                <span class="legend-item"><span class="swatch" style="background:#6ee7ff;"></span>计算</span>
-                <span class="legend-item"><span class="swatch" style="background:#fb7185;"></span>通信</span>
-                <span class="legend-item"><span class="swatch" style="background:#fbbf24;"></span>并行效率</span>
-                <span class="legend-item" id="scalIdealLegend"></span>
-              </div>
+              <div class="legend" id="scalTrendLegend"></div>
+              <div id="scalTrendNote" class="hint" role="status" aria-live="polite"></div>
               <table class="scal-table" id="scalScaleTable" style="margin-top:10px;"></table>
             </div>
             <div class="scal-box">
@@ -528,6 +573,7 @@
         const host = $('treeDetail');
         if (!host) return;
         const snap = state.selectedSnapshot;
+        window.PerFlowHardware?.selectionChanged(snap);
         if (!snap){
           host.innerHTML = `
             <h3>节点详情</h3>
@@ -1129,6 +1175,7 @@
         }
 
         const sum = sc.summary || {};
+        renderScalabilityTree(sc);
         const weak = sc.mode === 'weak';
         const totalLoss = sum.total_loss_s || 0;
         const commShare = totalLoss > 0 ? 100 * (sum.comm_loss_s || 0) / totalLoss : 0;
@@ -1136,7 +1183,7 @@
         const pills = [
           ['模式', weak ? '弱扩展（每进程规模固定）' : '强扩展（总规模固定）'],
           ['规模', sc.scales.map(s => s.procs).join(' → ') + ' 进程'],
-          ['并行效率', fmtNum(100 * (sum.efficiency || 0), 1) + '%'],
+          ['采集区间效率', fmtNum(100 * (sum.efficiency || 0), 1) + '%'],
           ['损失', fmtNum(totalLoss, 2) + ' 核秒（占 ' + fmtNum(sum.loss_pct, 1) + '%）'],
           ['损失构成', totalLoss > 0 ? ('通信 ' + fmtNum(commShare, 1) + '% / 计算 ' + fmtNum(100 - commShare, 1) + '%') : '–'],
           ['显著瓶颈', String(sum.num_bottlenecks ?? 0) + ' 个'],
@@ -1150,27 +1197,7 @@
           meta.appendChild(p);
           meta.appendChild(document.createTextNode(' '));
         }
-        $('scalIdealLegend').textContent = '虚线：理想效率 100%';
-
-        drawScalabilityChart($('scalChart'), sc);
-
-        // Per-scale table
-        const st = $('scalScaleTable');
-        st.textContent = '';
-        const sh = el('tr');
-        for (const [t, cls] of [['进程数', 'l'], ['每进程时间', ''], ['总核时', ''], ['并行效率', ''], ['通信占比', '']]){
-          sh.appendChild(el('th', cls, t));
-        }
-        st.appendChild(sh);
-        for (const s of sc.scales){
-          const tr = el('tr');
-          tr.appendChild(el('td', 'l', String(s.procs)));
-          tr.appendChild(el('td', '', fmtNum(s.time_per_proc_s, 3) + ' s'));
-          tr.appendChild(el('td', '', fmtNum(s.core_time_s, 1) + ' s'));
-          tr.appendChild(el('td', '', fmtNum(100 * s.efficiency, 1) + '%'));
-          tr.appendChild(el('td', '', fmtNum(s.comm_pct, 1) + '%'));
-          st.appendChild(tr);
-        }
+        renderScalabilityTrend(sc);
 
         // Bottleneck table
         const showAll = $('scalShowAll').checked;
@@ -1195,10 +1222,14 @@
         const maxShare = Math.max(...rows.map(b => b.loss_share || 0), 1);
         for (const b of rows){
           const tr = el('tr', b.significant ? '' : 'scal-insig');
+          bindScalabilityTrendRow(tr, {...b, scope: 'self'});
           tr.appendChild(el('td', '', String(b.rank)));
 
           const fn = el('td', 'l fn-cell');
-          fn.appendChild(el('div', 'scal-fn', b.name));
+          const pick = el('button', 'scal-fn scal-trend-pick', b.name);
+          pick.type = 'button';
+          pick.title = '查看该调用路径的各规模耗时趋势';
+          fn.appendChild(pick);
           const path = (b.path || []).slice(0, -1);
           // The frames before main are the same for every row
           const mainIdx = path.lastIndexOf('main');
@@ -1229,6 +1260,7 @@
       }
 
       async function loadFromInputs(){
+        window.PerFlowHardware?.clear();
         state.calltree = null;
         state.nodeImbalance = null;
         state.expanded.clear();
@@ -1241,7 +1273,14 @@
         const calltreeFile = $('calltreeFile').files?.[0];
         const nodeImbalanceFile = $('nodeImbalanceFile').files?.[0];
         try{
-          if (calltreeFile) state.calltree = await readJsonFromFile(calltreeFile);
+          if (calltreeFile) {
+            const value = await readJsonFromFile(calltreeFile);
+            if (value?.schema === 1 && (value.scales || value.applications)) {
+              window.PerFlowHardware.load(value);
+              return;
+            }
+            state.calltree = value;
+          }
         }catch(e){
           $('treeErr').textContent = 'calltree.json 解析失败: ' + (e?.message || String(e));
         }
@@ -1258,9 +1297,15 @@
         }catch(e){
           $('scalErr').textContent = 'scalability.json 解析失败: ' + (e?.message || String(e));
         }
+        const hardwareFile = $('hardwareReportFile').files?.[0];
+        if (hardwareFile) {
+          try { window.PerFlowHardware.load(await readJsonFromFile(hardwareFile), {preserveTree: !!calltreeFile, preserveScalability: !!scalabilityFile}); }
+          catch (e) { $('hardwareErr').textContent = e?.message || String(e); }
+        }
       }
 
       async function loadFromJsonOut(){
+        window.PerFlowHardware?.clear();
         state.calltree = null;
         state.nodeImbalance = null;
         state.expanded.clear();
@@ -1303,6 +1348,42 @@
       $('calltreeRank').onchange = () => { renderTree(); };
       $('calltreeCustomRanks').onchange = () => { renderTree(); };
       $('calltreeCustomRanks').onkeyup = (ev) => { if (ev.key === 'Enter') renderTree(); };
+
+      window.PerFlowCallTreeViewer = {
+        get state(){ return state; },
+        load(data, options = {}) {
+          if (!options.preserveTree) {
+            state.calltree = data.calltree;
+            state.nodeImbalance = data.nodeImbalance;
+            state.expanded.clear(); state.expandAll = false;
+            state.selectedNodeKey = null; state.selectedSnapshot = null;
+            resetSubpanels();
+            // Reveal several application paths while retaining the original
+            // per-node expansion and depth-limit controls.
+            const entries = [];
+            function visit(node, path, ancestors) {
+              const key = nodeKey(node, path);
+              entries.push({node, ancestors});
+              for (const child of node.children || []) visit(child, key, [...ancestors, key]);
+            }
+            if (state.calltree) visit(state.calltree, '', []);
+            entries.sort((a,b) => (b.node.self_samples || 0) - (a.node.self_samples || 0));
+            for (const item of entries.slice(0, 6)) for (const key of item.ancestors) state.expanded.add(key);
+          }
+          if (!options.preserveScalability) state.scalability = data.scalability || null;
+          $('treeErr').textContent = ''; $('imbalanceErr').textContent = ''; $('scalErr').textContent = '';
+          renderTree(); renderScalability();
+        },
+        selectRank(rank) {
+          $('calltreeViewMode').value = rank == null ? 'merged' : 'rank';
+          if (rank != null) $('calltreeRank').value = rank;
+          renderTree();
+        }
+      };
     </script>
+    <script src="scalability-tree.js"></script>
+    <script src="scalability-trend.js"></script>
+    <script src="analysis-data.js"></script>
+    <script src="hardware-analysis.js"></script>
   </body>
 </html>
