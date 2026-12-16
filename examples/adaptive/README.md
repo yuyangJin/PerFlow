@@ -115,3 +115,5 @@ sbatch preload_check.sbatch
 新增离线双饼图、共享函数颜色、逐函数占比差及TV解释，支持LULESH/AMSS六种已测策略。
 已有trace统计通过Slurm，未追加应用运行；渲染图像使用已生成的JSON。
 源码、复现步骤与验证记录见 [SHARE_PIES.md](SHARE_PIES.md)。
+
+[七个应用的 fast2 采样对比报告](reports/fast2/index.html)按固定采样的前 10 个热点计算函数占比平均绝对误差（百分点），并给出应用区间采样开销与相对降幅。[逐应用核算数据](reports/fast2/hotspot-audit.jsonl)。
