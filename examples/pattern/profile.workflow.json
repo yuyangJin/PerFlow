@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "SourceIsolatedProfileAnalysis",
+  "inputs": {"samples": "path", "executable": "path"},
+  "nodes": [
+    {"id": "profile", "operation": "load_sample_profile", "parameters": {"directory": {"$input": "samples"}, "executable": {"$input": "executable"}}},
+    {"id": "hotspots", "operation": "find_profile_hotspots", "parameters": {"top_n": 10}},
+    {"id": "balance", "operation": "analyze_profile_balance", "parameters": {"threshold_pct": 10.0}},
+    {"id": "report", "operation": "report_analysis", "parameters": {"input_types": {"hotspots": "HotspotReport", "balance": "BalanceReport"}}}
+  ],
+  "edges": [
+    {"from": "profile.profile", "to": "hotspots.profile"},
+    {"from": "profile.profile", "to": "balance.profile"},
+    {"from": "hotspots.summary", "to": "report.hotspots"},
+    {"from": "balance.summary", "to": "report.balance"}
+  ],
+  "outputs": {"analysis": "report.report"}
+}

@@ -54,6 +54,7 @@ from .analysis_nodes import (
     ControlRunsNode,ControlBalanceNode,ControlScalabilityNode,DependencyTraceNode,WaitCauseNode,
     FrozenPredictionNode,ExtractComponentsNode,ComponentBalanceNode,ComponentScalabilityNode,ComponentValidationNode,
 )
+from .codegen import compile_workflow
 
 __all__ = [
     # Core graph classes
@@ -78,6 +79,7 @@ __all__ = [
     
     # Builder
     'WorkflowBuilder',
+    'compile_workflow',
     'WorkRunsNode','SampleProfileNode','ProfileHotspotsNode','ProfileBalanceNode',
     'WorkScalabilityNode','TrainComponentsNode','CalibrateMPIProgressNode','ApplyMPIProgressNode','FrozenModelNode','PredictComponentsNode',
     'ValidatePredictionNode','SamplingCollectionNode','AdaptiveAcceptanceNode','PhaseResponseNode','AnalysisReportNode',

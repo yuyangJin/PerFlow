@@ -38,3 +38,25 @@ results = (WorkflowBuilder('ModelAndValidation')
 main原始 `load_data/find_hotspots/analyze_balance` 仍可调用原生扩展；
 本轮真实数据case使用迁入的修正后端，避免继承main旧数值问题。
 当前工作量适配器限固定LULESH配置、单节点弱扩展；本分支不声称任意应用自动建模或跨节点验证。
+# Python Pass 写法与代码生成
+
+`from perflow import PerFlow` 提供运行、数据读取和 Pass 链式编程入口。
+`run()` 实际执行 warmup、无采样基线、默认固定频率采样和可选 PMU 伴随采集；
+`sampling='adaptive'` 切换到独立的自适应扩展接口。`read()`/`read_archive()` 只声明已有数据源。
+应用执行通过 Slurm 独占节点完成，应用进程数与分析任务并发度分别配置。
+
+`filter()`、`hotspot_detection()`、`imbalance_analysis()` 返回带类型的节点集合引用，
+下一个 Pass 消费前一个实际筛选出的结果。`breakdown_analysis()` 补充已选函数的 MPI 聚合证据；
+`hardware_analysis()`、`scalability_analysis()`、`dependency_analysis()` 分别消费相应证据。
+`compare()` 接入同一应用不同运行进程数的测量，核对基线和强弱扩展工作量约束。
+`model()`、`load_model()`、`predict()`、`validate()` 复用原有建模后端；
+`operation()` 可显式组合注册的所有分析节点。
+
+`report()` 将声明转换为带类型端口的 DAG，生成独立 `generated_analysis.py`，
+在新 Python 进程中执行该文件，并保存 JSON、HTML、节点状态和耗时。
+生成层输出的是具体节点构造和连线代码，不仅是保存一个结果 JSON。
+生成前检查未知操作、错误参数、端口类型、环、缺少输入、重复连接和输出位置；
+运行时核对生成代码、计划、绑定和后端 Python 源码的 SHA256，失败保留原始错误并阻止下游成功报告。
+
+完整代码及复现命令见 [高层调用链](../../examples/pattern/RUN_WORKFLOW.md)。
+下文 `WorkflowBuilder` 及底层节点 API 继续可用，生成的代码也使用相同执行器和后端。

@@ -83,6 +83,8 @@ __all__ = [
 from . import dataflow
 if not NATIVE_AVAILABLE:
     __all__ = ['dataflow', 'NATIVE_AVAILABLE']
+from .highlevel import PerFlow, AnalysisValue
+__all__ += ['PerFlow', 'AnalysisValue']
 
 
 def analyze_samples(sample_files, libmap_files=None, top_n=10, mode=None):

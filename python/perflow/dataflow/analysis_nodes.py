@@ -283,3 +283,8 @@ class ComponentValidationNode(AnalysisNode):
     def execute(self,inputs):
         from ..analysis.components import validate_details
         return dict(summary=validate_details(inputs['prediction'],inputs['components']))
+
+
+from .pass_nodes import (TraceEvidenceNode, ArchiveEvidenceNode, FunctionVerticesNode,
+    FilterVerticesNode, HotspotVerticesNode, ImbalanceVerticesNode, BreakdownVerticesNode,
+    HardwareEvidenceNode, ScalingEvidenceNode, MergeEvidenceNode)

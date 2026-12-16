@@ -49,7 +49,7 @@ gtest_discover_tests(perflow_tests)
 # covered by CTest.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
-    foreach(analysis_test dataflow dependency_model mpi_progress work_quantity_model work_templates work_model work_mix work_roles native_costs dataflow_analysis platform_costs components)
+    foreach(analysis_test dataflow dependency_model mpi_progress work_quantity_model work_templates work_model work_mix work_roles native_costs dataflow_analysis dataflow_codegen highlevel platform_costs components)
         add_test(NAME python_${analysis_test}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_${analysis_test}.py)
     endforeach()
