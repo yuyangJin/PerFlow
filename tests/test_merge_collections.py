@@ -7,6 +7,7 @@ import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'examples/analysis'))
 from merge_collections import plan
+from scaling_cases import case_for
 
 def save(path,value):path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(value))
 def batch(root,scales,steps=300,binary='same'):
@@ -37,5 +38,18 @@ class MergeTests(unittest.TestCase):
     def test_failed_input_rejected(self):
         a=self.root/'a';batch(a,[1,8,27]);save(a/'collection-complete.json',dict(passed=False))
         with self.assertRaisesRegex(ValueError,'Incomplete'):plan([a])
+    def test_explicit_strong_batches_allow_changing_local_grid(self):
+        a=self.root/'a';b=self.root/'b';batch(a,[1,8]);batch(b,[27])
+        for root,counts in ((a,[1,8]),(b,[27])):
+            protocol=json.loads((root/'protocol.json').read_text());protocol.update(scaling='strong',workload_policy='explicit-scaling-v1')
+            save(root/'protocol.json',protocol)
+            for p in counts:
+                for file in (root/f'P{p}').rglob('run.json'):
+                    row=json.loads(file.read_text());row['command'][-3]=str(case_for('lulesh',p,'strong')['local_grid'][0]);save(file,row)
+        _,scales,_=plan([a,b]);self.assertEqual(sorted(scales),[1,8,27])
+    def test_strong_and_weak_batches_cannot_be_merged(self):
+        a=self.root/'a';b=self.root/'b';batch(a,[1,8]);batch(b,[27])
+        protocol=json.loads((b/'protocol.json').read_text());protocol['scaling']='strong';save(b/'protocol.json',protocol)
+        with self.assertRaises(ValueError):plan([a,b])
 
 if __name__=='__main__':unittest.main()

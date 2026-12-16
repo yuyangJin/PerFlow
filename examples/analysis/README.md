@@ -4,7 +4,27 @@
 采集作业独占节点，使用物理核，MPI 显式 `--bind-to core`，固定单线程。
 无采样器基线先于每一次带采集器运行。代码、输入生成器、源码锁、报告及网页均在本仓库。
 
-## 第三方现场入口：从已有 trace 开始
+每个应用的强/弱扩展输入、补测命令和双模式报告入口见
+[五应用强、弱扩展实验](STRONG_WEAK_SCALING.md)。`--scaling both` 提交两种模式，
+`--scaling complement` 只补旧数据缺少的模式；`--full` 覆盖完整单节点进程范围。
+
+## 第三方现场入口：按应用重新分析归档
+
+```bash
+cd /A/u/shuixr/PerFlow
+python3 examples/analysis/analysis_demo.py --case lulesh
+python3 examples/analysis/analysis_demo.py --case amss
+python3 examples/analysis/analysis_demo.py --case hpcg
+python3 examples/analysis/analysis_demo.py --case lammps
+python3 examples/analysis/analysis_demo.py --case sweep3d
+```
+
+每个case自动从封存的强/弱扩展原始数据重算分析、审计并导出完整HTML，默认跟随Slurm日志。
+旧分析结果保留作参考；逐规模调用树和完整扩展分析均重新执行，不运行应用或采集器。
+输出目录自动生成，结束打印 `ANALYSIS_ACCEPTANCE_READY`；取回单文件报告即可离线查看。
+归档、校验、计时与输出说明见 [一键验收](ACCEPTANCE.md)。
+
+## 自选 trace 目录入口
 
 本功能现场验收的起点是已有 trace 目录，流程为：
 读取 trace → 校验完整性 → 执行瓶颈分析 → 导出报告和可视化。

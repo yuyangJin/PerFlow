@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+from scaling_cases import case_for,check_actual_input
 
 HERE=Path(__file__).resolve().parent
 REPO=HERE.parents[1]
@@ -18,6 +19,11 @@ def save(path,value):Path(path).write_text(json.dumps(value,ensure_ascii=False,i
 def problem_signature(app,root,p):
     """Compare the actual frozen workload, allowing only process decomposition."""
     directory=root/('P'+str(p))/'rep1/baseline-counter'
+    protocol=load(root/'protocol.json')
+    if protocol.get('workload_policy')=='explicit-scaling-v1':
+        case=case_for(app,p,protocol['scaling']);check_actual_input(directory,case)
+        key='work_units' if protocol['scaling']=='strong' else 'work_units_per_process'
+        return dict(mode=protocol['scaling'],invariant=key,value=case[key],iterations=case['iterations'],policy='explicit-scaling-v1')
     record=load(directory/'run.json')
     args=record['command'];binary=load(root/'build-manifest.json')['binaries'][app]['path']
     if binary not in args:raise ValueError('Application binary not present in archived command')
@@ -38,7 +44,7 @@ def plan(inputs):
         root=Path(root).resolve();protocol=load(root/'protocol.json');complete=load(root/'collection-complete.json')
         if not complete.get('passed'):raise ValueError('Incomplete source collection: '+str(root))
         manifest=load(root/'build-manifest.json');app=protocol['app']
-        key=(app,protocol['scaling'],protocol['repetitions'],protocol['timer_hz'],manifest['binaries'][app]['sha256'])
+        key=(app,protocol['scaling'],protocol['repetitions'],protocol['timer_hz'],manifest['binaries'][app]['sha256'],protocol.get('workload_policy','legacy-native'))
         if reference is None:reference=key
         if key!=reference:raise ValueError('Different application, workload mode, repeats, sampling frequency or binary')
         current_calibration=root/'hardware-calibration.json'
@@ -55,6 +61,8 @@ def plan(inputs):
                 for mode in ('baseline-counter','counter','baseline-timer','timer'):
                     row=load(directory/mode/'run.json')
                     if row['exit_code'] or row['processes']!=p or row['app']!=app:raise ValueError('Invalid archived run')
+                    if protocol.get('workload_policy')=='explicit-scaling-v1':
+                        check_actual_input(directory/mode,case_for(app,p,protocol['scaling']))
             scales[p]=root/('P'+str(p))
         records.append(dict(directory=str(root),collection_job=root.name,scales=protocol['scales'],
             protocol_sha256=digest(root/'protocol.json'),calibration_sha256=calibration,
@@ -70,6 +78,8 @@ def merge(inputs,output,source_archives=()):
     for p,source in sorted(scales.items()):(output/('P'+str(p))).symlink_to(source,target_is_directory=True)
     first=records[0];original=Path(first['directory'])
     protocol=dict(first['protocol']);protocol['scales']=sorted(scales)
+    if protocol.get('workload_policy')=='explicit-scaling-v1':
+        protocol['problem_series']=[case_for(protocol['app'],p,protocol['scaling']) for p in sorted(scales)]
     protocol.pop('collection_source_sha256',None)
     protocol['source_batches']=[{key:value for key,value in row.items() if key not in ('protocol','manifest')} for row in records]
     protocol['problem_signature']=signature

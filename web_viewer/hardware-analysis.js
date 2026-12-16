@@ -13,7 +13,10 @@
     cache_misses:['通用缓存未命中','次',0], instruction_cost_ns:['每指令计算成本','ns / 指令',4],
     compute_s:['MPI 外计算区间','秒',4], mpi_s:['MPI 调用时间（含等待）','秒',4]
   };
-  let reports = [], report = null, point = null, rank = 'all', node = null;
+  let reports = [], applications = [], report = null, point = null, rank = 'all', node = null;
+  const modeOf = item => item.scaling?.mode || item.protocol?.scaling || 'unknown';
+  const modeName = mode => ({strong:'强扩展 · 总问题规模固定',weak:'弱扩展 · 每进程工作量固定',unknown:'已有 trace'})[mode] || mode;
+  const workName = unit => ({elements:'网格单元',rows:'矩阵行',atoms:'原子','grid cells':'网格单元'})[unit] || unit;
 
   function treeIdentity(root) {
     const values = [];
@@ -28,8 +31,12 @@
   function validate(value) {
     const incoming = value?.applications || [value];
     if (!Array.isArray(incoming) || !incoming.length) throw Error('报告中没有应用数据。');
+    const keys=new Set();
     for (const item of incoming) {
       if (item?.schema !== 1 || !item.application || !Array.isArray(item.scales) || !item.scales.length) throw Error('请导入脚本输出的 bottlenecks.json。');
+      const key=JSON.stringify([item.application,modeOf(item)]);
+      if(keys.has(key))throw Error('同一应用、同一扩展方式存在重复报告。');
+      keys.add(key);
       for (const scale of item.scales) {
         if (!Number.isInteger(scale.processes) || scale.processes < 1 || !scale.calltree || !scale.sample_balance) throw Error('报告缺少调用树、进程数或节点均衡性数据。');
         if (scale.sample_balance.num_ranks !== scale.processes) throw Error('报告中的调用树 rank 数与进程规模不一致。');
@@ -40,6 +47,23 @@
       }
     }
     return incoming;
+  }
+  function populateModes(preferred) {
+    const app=applications[Number($('hardwareApp').value)||0];
+    const candidates=reports.filter(item=>item.application===app);
+    const modes=[...new Set(candidates.map(modeOf))].sort();
+    $('hardwareScaling').innerHTML=modes.map(mode=>`<option value="${escape(mode)}">${escape(modeName(mode))}</option>`).join('');
+    if(modes.includes(preferred))$('hardwareScaling').value=preferred;
+    $('hardwareScaling').disabled=modes.length<2;
+    $('scalModeSelect').innerHTML=$('hardwareScaling').innerHTML;
+    $('scalModeSelect').disabled=$('hardwareScaling').disabled;
+    report=candidates.find(item=>modeOf(item)===$('hardwareScaling').value);
+    populateScales();
+  }
+  function changeMode(mode) {
+    $('hardwareScaling').value=mode;
+    report=reports.find(item=>item.application===applications[Number($('hardwareApp').value)||0]&&modeOf(item)===mode);
+    populateScales();apply();
   }
   function populateScales() {
     $('hardwareScale').innerHTML = report.scales.map((scale, index) => `<option value="${index}">P${scale.processes}</option>`).join('');
@@ -60,10 +84,15 @@
   }
   function load(value, options = {}) {
     const incoming = validate(value);
-    reports = incoming; report = reports[0];
-    $('hardwareApp').innerHTML = reports.map((item, index) => `<option value="${index}">${escape(item.application)}</option>`).join('');
-    $('hardwareApp').disabled = reports.length === 1;
-    populateScales();
+    reports = incoming; report = reports[0];applications=[...new Set(reports.map(item=>item.application))];
+    if(options.preserveTree){
+      const identity=treeIdentity(viewer.state.calltree);
+      report=reports.find(item=>item.scales.some(scale=>treeIdentity(scale.calltree)===identity))||report;
+    }
+    $('hardwareApp').innerHTML = applications.map((name, index) => `<option value="${index}">${escape(name)}</option>`).join('');
+    $('hardwareApp').disabled = applications.length === 1;
+    $('hardwareApp').value=String(applications.indexOf(report.application));
+    populateModes(modeOf(report));
     if(options.preserveTree){
       const identity=treeIdentity(viewer.state.calltree);
       const matching=report.scales.findIndex(scale=>treeIdentity(scale.calltree)===identity);
@@ -73,11 +102,14 @@
     catch (error) { clear(); throw error; }
   }
   function clear() {
-    reports = []; report = point = node = null; rank = 'all';
+    reports = [];applications=[]; report = point = node = null; rank = 'all';
     $('hardwareContent').hidden = true; $('hardwareEmpty').hidden = false;
     $('hardwareEmpty').textContent = '尚未导入硬件分析数据。原调用树、节点详情及均衡图可独立使用。';
     $('hardwareApp').innerHTML = ''; $('hardwareScale').innerHTML = '';
     $('hardwareApp').disabled = $('hardwareScale').disabled = $('hardwareExport').disabled = true;
+    for(const id of ['hardwareScaling','scalModeSelect']){$(id).innerHTML='';$(id).disabled=true;}
+    $('scalModeHint').textContent='';$('scalBaselineChart').innerHTML='';
+    $('scalModeComparison').hidden=true;$('scalModeComparison').innerHTML='';
     $('hardwareRank').innerHTML = '<option value="all">所有进程</option>';
     $('hardwareSource').textContent = '可导入 bottlenecks.json，显示已有硬件计数及分析依据。';
     $('hardwareErr').textContent = '';
@@ -125,16 +157,35 @@
   function render() {
     if (!report || !point) return;
     const batch=report.protocol?.source_batches?.find(item=>item.scales.includes(point.processes));
-    $('hardwareSource').textContent = `${report.application} · P${point.processes} · 采集 ${batch?.collection_job ?? report.collection_job ?? '已有 trace'} · 分析 ${report.analysis_job ?? '—'}`;
+    $('scalModeSelect').value=modeOf(report);
+    $('scalModeHint').textContent=report.application+' · '+modeName(modeOf(report));
+    const experiments=reports.filter(item=>item.application===report.application);
+    $('scalModeComparison').hidden=experiments.length<2;
+    if(experiments.length>=2){
+      $('scalModeComparison').innerHTML='<table class="hw-table"><thead><tr><th>实验</th><th>进程规模</th><th>工作量约束</th><th>最大规模效率</th></tr></thead><tbody>'+experiments.map(item=>{
+        const mode=modeOf(item),first=item.scales[0].problem,last=item.scaling?.points?.at(-1);
+        const units=mode==='strong'?first?.work_units:first?.work_units_per_process;
+        const work=first?format(units,0)+' '+workName(first.work_unit)+(mode==='weak'?' / 进程':'，总量固定'):'见各规模输入';
+        return `<tr><td><button type="button" data-scaling-mode="${escape(mode)}" aria-pressed="${mode===modeOf(report)}">${mode==='strong'?'强扩展':'弱扩展'}</button></td><td>${item.scales.map(point=>point.processes).join(' → ')}</td><td>${escape(work)}</td><td>${percent(last?.efficiency)}</td></tr>`;
+      }).join('')+'</tbody></table><p class="hint">点击实验切换下方完整分析。效率分别相对各系列最小进程数计算；两种实验的基准输入可能不同。</p>';
+      $('scalModeComparison').querySelectorAll('[data-scaling-mode]').forEach(button=>button.onclick=()=>changeMode(button.dataset.scalingMode));
+    }
+    $('hardwareSource').textContent = `${report.application} · ${modeName(modeOf(report))} · P${point.processes} · 采集 ${batch?.collection_job ?? report.collection_job ?? '已有 trace'} · 分析 ${report.analysis_job ?? '—'}`;
     const baseline=report.scaling;
     const scalePoints=report.sample_scalability?.scales;
     $('reportCoverage').textContent=Array.isArray(scalePoints)&&scalePoints.length>=2
-      ? `${report.application}：可扩展性已加载 ${scalePoints.length} 个规模（${scalePoints.map(item=>item.procs).join(' → ')} 进程）；当前调用树 P${point.processes}。`
+      ? `${report.application} · ${modeName(modeOf(report))}：可扩展性已加载 ${scalePoints.length} 个规模（${scalePoints.map(item=>item.procs).join(' → ')} 进程）；当前调用树 P${point.processes}。`
       : `${report.application}：当前调用树 P${point.processes}；本报告尚未提供可比的多规模采样数据。`;
     $('scalBaselineBox').hidden=!(baseline?.points?.length>=2&&baseline.available!==false);
     if(!$('scalBaselineBox').hidden){
       $('scalBaselineNote').textContent=(baseline.mode==='weak'?'弱扩展，局部问题规模固定。':'强扩展，全局问题规模固定。')+'仅使用未加载采集器的基线；范围为重复运行的实测范围。下方调用路径分析仍使用采集运行的归一化估计。'+(report.protocol?.hpcg_quick_path?'HPCG quick path 使用完整 MPI 启动至退出墙钟，包含启动成本，不是正式 HPCG 评分。':'');
-      $('scalBaselineTable').innerHTML='<thead><tr>'+['进程数','无采样基线 / s','重复范围 / s','理想时间 / s','程序扩展效率'].map(value=>`<th>${escape(value)}</th>`).join('')+'</tr></thead><tbody>'+baseline.points.map(item=>'<tr>'+[item.processes,format(item.baseline_s,5),(item.baseline_range_s||[]).map(value=>format(value,5)).join(' – '),format(item.ideal_s,5),percent(item.efficiency)].map(value=>`<td>${escape(value)}</td>`).join('')+'</tr>').join('')+'</tbody>';
+      $('scalBaselineTable').innerHTML='<thead><tr>'+['进程数','总工作量','每进程工作量','无采样基线 / s','重复范围 / s','理想时间 / s','程序扩展效率'].map(value=>`<th>${escape(value)}</th>`).join('')+'</tr></thead><tbody>'+baseline.points.map(item=>{
+        const problem=report.scales.find(scale=>scale.processes===item.processes)?.problem;
+        return '<tr>'+[item.processes,problem?format(problem.work_units,0)+' '+workName(problem.work_unit):'—',problem?format(problem.work_units_per_process,2):'—',format(item.baseline_s,5),(item.baseline_range_s||[]).map(value=>format(value,5)).join(' – '),format(item.ideal_s,5),percent(item.efficiency)].map(value=>`<td>${escape(value)}</td>`).join('')+'</tr>';
+      }).join('')+'</tbody>';
+      baselineChart(baseline);
+    }else{
+      $('scalBaselineChart').innerHTML='';
     }
     const metrics = point.metrics, rows = metrics?.ranks || [];
     $('hardwareEmpty').hidden = !!rows.length; $('hardwareContent').hidden = !rows.length; $('hardwareExport').disabled = !rows.length;
@@ -178,7 +229,30 @@
     const url = URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'}));
     const anchor = document.createElement('a'); anchor.href=url; anchor.download=`hardware-P${point.processes}.csv`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
   }
-  $('hardwareApp').onchange = () => { report = reports[Number($('hardwareApp').value)]; populateScales(); apply(); };
+  function baselineChart(baseline){
+    const points=baseline.points,width=680,height=260,left=64,right=25,top=25,bottom=42;
+    const logs=points.map(item=>Math.log2(item.processes)),lo=Math.min(...logs),hi=Math.max(...logs);
+    const max=Math.max(...points.flatMap(item=>[item.baseline_s,item.ideal_s,...(item.baseline_range_s||[])])) * 1.12;
+    const x=p=>left+(Math.log2(p)-lo)/(hi-lo||1)*(width-left-right);
+    const y=t=>height-bottom-t/max*(height-top-bottom);
+    let body='';
+    for(let i=0;i<=4;i++){
+      const value=max*i/4;
+      body+=`<line class="hw-gridline" x1="${left}" x2="${width-right}" y1="${y(value)}" y2="${y(value)}"/><text x="${left-8}" y="${y(value)+4}" text-anchor="end">${format(value,2)}</text>`;
+    }
+    for(const [field,color,dash] of [['ideal_s','#a78bfa','6 4'],['baseline_s','#6ee7ff','']]){
+      body+=`<polyline points="${points.map(item=>`${x(item.processes)},${y(item[field])}`).join(' ')}" fill="none" stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"/>`;
+    }
+    points.forEach(item=>{
+      const range=item.baseline_range_s||[item.baseline_s,item.baseline_s];
+      body+=`<line x1="${x(item.processes)}" x2="${x(item.processes)}" y1="${y(range[0])}" y2="${y(range[1])}" stroke="#6ee7ff"/><circle cx="${x(item.processes)}" cy="${y(item.baseline_s)}" r="4" fill="#6ee7ff"><title>P${item.processes}：${format(item.baseline_s,6)} s；效率 ${percent(item.efficiency)}</title></circle><text x="${x(item.processes)}" y="${height-20}" text-anchor="middle">${item.processes}</text>`;
+    });
+    body+=`<text x="${left}" y="14">耗时 / s</text><text x="${width-right}" y="${height-2}" text-anchor="end">进程数（对数间距）</text>`;
+    $('scalBaselineChart').innerHTML=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="无采样基线与理想扩展耗时">${body}</svg><p class="hint">青色：无采样器实测基线（竖线为重复范围） · 紫色虚线：当前扩展方式的理想耗时。效率参考各自系列最小进程数，两种实验的输入不同，不能直接把耗时相除。</p>`;
+  }
+  $('hardwareApp').onchange = () => { populateModes(modeOf(report)); apply(); };
+  $('hardwareScaling').onchange=() => changeMode($('hardwareScaling').value);
+  $('scalModeSelect').onchange=() => changeMode($('scalModeSelect').value);
   $('hardwareScale').onchange = () => apply();
   $('hardwareMetric').onchange = render;
   $('hardwareRank').onchange = () => selectRank($('hardwareRank').value);

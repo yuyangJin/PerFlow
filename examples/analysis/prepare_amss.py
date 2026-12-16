@@ -71,8 +71,11 @@ def generate(out, cells, steps):
         'BSSN::chitiny': 0, 'BSSN::time refinement start from level': 0,
         'cgh::levels': 1, 'cgh::moving levels start from': 1, 'cgh::grids[0]': 1,
         'BSSN::BH_num': 2}
+    shape = [cells] * 3 if isinstance(cells, int) else list(cells)
+    if len(shape) != 3 or any(not isinstance(n, int) or n <= 0 for n in shape):
+        raise ValueError('AMSS requires three positive integer grid dimensions')
     for axis in range(3):
-        values[f'cgh::shape[0][0][{axis}]'] = cells
+        values[f'cgh::shape[0][0][{axis}]'] = shape[axis]
         values[f'cgh::bbox[0][0][{axis}]'] = -16
         values[f'cgh::bbox[0][0][{axis+3}]'] = 16
     for rank in range(2):

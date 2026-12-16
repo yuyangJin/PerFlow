@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / 'python'))
 from perflow.analysis.bottlenecks import counters, scaling, diagnose
+from scaling_cases import case_for,validate_series,check_actual_input,observed_case
 
 def load(path):
     return json.loads(Path(path).read_text())
@@ -61,11 +62,21 @@ def analyze(root, output=None, post=None, calibration_path=None, archived_calibr
     calibration=load(calibration_path) if calibration_path.exists() else None
     if archived_calibration and calibration is not None and not calibration.get('passed'):
         raise ValueError('Archived hardware calibration has not passed its controls')
-    baselines={};points=[];overheads=[];evidence=[];timer_dirs=[];reused_points=[]
+    baselines={};points=[];overheads=[];evidence=[];timer_dirs=[];reused_points=[];problems=[];post_calls=[]
     for p in protocol['scales']:
+        print(f"ANALYSIS_POINT {protocol['app']} {protocol['scaling']} P{p}",flush=True)
+        problem=observed_case(protocol['app'],p,protocol['scaling'],root/('P'+str(p))/'rep1/baseline-counter')
+        problems.append(problem)
+        explicit=protocol.get('workload_policy')=='explicit-scaling-v1'
+        expected=case_for(protocol['app'],p,protocol['scaling']) if explicit else None
+        if explicit:check_actual_input(root/('P'+str(p))/'warmup',expected)
         measurements=[];times=[];functions=collections.defaultdict(lambda:dict(calls=0,bytes=0,mpi_s=0.0))
         for rep in range(1,protocol['repetitions']+1):
             directory=root/('P'+str(p))/('rep'+str(rep))
+            for mode in ('baseline-counter','counter','baseline-timer','timer'):
+                observed=observed_case(protocol['app'],p,protocol['scaling'],directory/mode)
+                if observed!=problem:raise ValueError('Different actual workload between baseline/collector/repetitions')
+                if explicit:check_actual_input(directory/mode,expected)
             rows=[load(path) for path in (directory/'counter/samples').glob('rank_*.json')]
             if len(rows)!=p:
                 raise ValueError('Counter rank count does not match declared process scale')
@@ -90,7 +101,7 @@ def analyze(root, output=None, post=None, calibration_path=None, archived_calibr
                     evidence.append(dict(path=str(path.relative_to(root)),sha256=hashlib.sha256(path.read_bytes()).hexdigest(),bytes=path.stat().st_size))
         baselines[p]=times
         metrics=mean_metrics(measurements)
-        points.append(dict(processes=p,metrics=metrics,diagnoses=diagnose(metrics,calibration),
+        points.append(dict(processes=p,problem=problem,metrics=metrics,diagnoses=diagnose(metrics,calibration),
             mpi_functions=[dict(function=name,**value) for name,value in sorted(functions.items(),key=lambda x:-x[1]['mpi_s'])]))
         timer_dir=root/('P'+str(p))/'rep1/timer/samples'
         timer_dirs.append(timer_dir)
@@ -115,22 +126,28 @@ def analyze(root, output=None, post=None, calibration_path=None, archived_calibr
                 if source.is_file():shutil.copyfile(source,target/name)
             reused_points.append(dict(processes=p,directory=str(cached),source_report_sha256=hashlib.sha256(source_report.read_bytes()).hexdigest()))
         else:
+            command=[str(post or manifest['post']),str(timer_dir),'--json',str(target)]
+            post_calls.append(command)
             with (target/'post.log').open('w') as log:
-                subprocess.run([str(post or manifest['post']),str(timer_dir),'--json',str(target)],stdout=log,stderr=subprocess.STDOUT,check=True,timeout=300)
+                subprocess.run(command,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=300)
         tree=load(target/'calltree.json')
         points[-1]['calltree']=tree
         points[-1]['sample_balance']=load(target/'node_imbalance.json')
         points[-1]['hotspots']=sorted((r for r in flatten(tree) if r['self_samples']>0),key=lambda r:-r['self_samples'])[:25]
+    validate_series(problems)
     paths=output/'scaling'
     paths.mkdir(exist_ok=True)
+    command=[str(post or manifest['post']),'--scalability',*map(str,timer_dirs),'--'+protocol['scaling'],
+             '--freq',str(protocol['timer_hz']),'--json',str(paths)]
+    post_calls.append(command)
     with (paths/'post.log').open('w') as log:
-        subprocess.run([str(post or manifest['post']),'--scalability',*map(str,timer_dirs),'--'+protocol['scaling'],
-                        '--freq',str(protocol['timer_hz']),'--json',str(paths)],stdout=log,stderr=subprocess.STDOUT,check=True,timeout=600)
+        subprocess.run(command,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=600)
     result=dict(schema=1,application=protocol['app'],collection_job=root.name,analysis_job=os.environ['SLURM_JOB_ID'],
         collected_directory=str(root),protocol=protocol,scaling=scaling(baselines,protocol['scaling']),
         scales=points,overheads=overheads,source_manifest=manifest,
         sample_scalability=load(paths/'scalability.json'),
         reused_point_analysis=reused_points,
+        postprocessor_invocations=post_calls,
         calibration=calibration,evidence=evidence,
         measurement_notes=[
             '全程序扩展效率仅使用无采样器基线；误差范围为重复运行范围，不是置信区间。',

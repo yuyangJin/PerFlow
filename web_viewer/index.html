@@ -339,6 +339,7 @@
         <div class="hw-heading"><h2>硬件性能分析</h2><span id="hardwareSource" class="stats">可导入 bottlenecks.json，显示已有硬件计数及分析依据。</span></div>
         <div class="row hw-toolbar">
           <label>应用 <select id="hardwareApp" disabled></select></label>
+          <label>扩展方式 <select id="hardwareScaling" disabled></select></label>
           <label>进程规模 <select id="hardwareScale" disabled></select></label>
           <label>指标 <select id="hardwareMetric"><option value="ipc">IPC · 每周期指令数</option><option value="cache_mpki">MPKI · 每千指令缓存未命中</option><option value="instructions">退休指令数</option><option value="cycles">CPU 周期数</option><option value="cache_misses">通用缓存未命中数</option><option value="instruction_cost_ns">每指令计算成本 / ns</option><option value="compute_s">MPI 外计算区间 / s</option><option value="mpi_s">MPI 调用时间 / s</option></select></label>
           <label>Rank <select id="hardwareRank"><option value="all">所有进程</option></select></label>
@@ -365,11 +366,14 @@
           对比同一程序在不同进程数下的采样结果，按调用路径展示采集区间相对理想扩展多花的核时。采样归一化结果包含采集影响；完整报告另列无采样器基线，作为程序扩展性主判据。
         </p>
         <div id="scalErr" class="err"></div>
+        <div class="row hw-toolbar"><label>扩展方式 <select id="scalModeSelect" disabled></select></label><span id="scalModeHint" class="hint"></span></div>
+        <div id="scalModeComparison" class="hw-table-scroll" hidden></div>
         <div id="scalMeta" class="stats"></div>
         <div id="scalBody" style="display:none; margin-top:10px;">
           <div class="scal-box" id="scalBaselineBox" hidden style="margin-bottom:14px;">
             <h3>无采样器基线 · 程序扩展性</h3>
             <p id="scalBaselineNote" class="hint"></p>
+            <div id="scalBaselineChart" class="hw-chart"></div>
             <div class="hw-table-scroll"><table id="scalBaselineTable" class="hw-table"></table></div>
           </div>
           <div class="scal-box scal-tree-box">

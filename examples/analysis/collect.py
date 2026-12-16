@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 from prepare_amss import generate
+from scaling_cases import NATIVE_MODES, case_for, validate_series, check_actual_input
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -37,20 +38,26 @@ def sweep_grid(processes):
 def save(path, value):
     Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + '\n')
 
-def prepare(app, directory, processes):
+def prepare(app, directory, processes, scaling_mode=None):
     directory.mkdir(parents=True)
+    case = case_for(app, processes, scaling_mode) if scaling_mode else None
+    if case:save(directory/'problem.json',case)
     if app == 'lulesh':
-        return ['-s', '30', '-i', '300']
+        return ['-s', str(case['local_grid'][0] if case else 30), '-i', '300']
     if app == 'amss':
-        generate(directory, 32, 36)
+        generate(directory, case['global_grid'] if case else 32, 36)
         return ['case.input']
     if app == 'hpcg':
         # Official quick-path mode has a fixed one-set measurement workload.
         # It is an analysis integration case, never an official HPCG rating.
+        if case:
+            return [*['--n'+a+'='+str(n) for a,n in zip('xyz',case['local_grid'])], '--rt=0',
+                    *['--np'+a+'='+str(n) for a,n in zip('xyz',case['process_grid'])]]
         return ['--nx=32', '--ny=32', '--nz=32', '--rt=0']
     if app == 'sweep3d':
         i, j = sweep_grid(processes)
-        (directory / 'input').write_text(f'{i} {j} 8 2 1\n96 96 96 6 1\n.1 .1 .1 -8.0\n0 0 0\n0 0 -7\n')
+        dims = case['global_grid'] if case else [96]*3
+        (directory / 'input').write_text(f'{i} {j} 8 2 1\n'+ ' '.join(map(str,dims))+' 6 1\n.1 .1 .1 -8.0\n0 0 0\n0 0 -7\n')
         return []
     if app == 'lammps':
         (directory / 'in.lj').write_text('''units lj
@@ -71,6 +78,11 @@ thermo 200
 thermo_style custom step atoms temp pe ke etotal press
 run 800
 ''')
+        if case:
+            path=directory/'in.lj';text=path.read_text()
+            text=text.replace('region box block 0 24 0 24 0 24','region box block '+' '.join('0 '+str(n) for n in case['lattice_cells']))
+            text=text.replace('create_box 1 box','processors '+' '.join(map(str,case['process_grid']))+'\ncreate_box 1 box')
+            path.write_text(text)
         return ['-in', 'in.lj']
     raise ValueError(app)
 
@@ -104,9 +116,9 @@ def mpi_command(processes):
             '-x', 'OMP_NUM_THREADS=1', '-x', 'OPENBLAS_NUM_THREADS=1', '-x', 'UCX_MEM_EVENTS=n',
             '-x', 'UCX_MEM_MMAP_HOOK_MODE=none', '-x', 'LD_LIBRARY_PATH']
 
-def execute(manifest, app, p, directory, mode, hz=250):
+def execute(manifest, app, p, directory, mode, hz=250, scaling_mode=None):
     binary = manifest['binaries'][app]['path']
-    arguments = prepare(app, directory, p)
+    arguments = prepare(app, directory, p, scaling_mode)
     cmd = mpi_command(p)
     env = os.environ.copy()
     env.pop('LD_PRELOAD', None)
@@ -133,6 +145,7 @@ def execute(manifest, app, p, directory, mode, hz=250):
     if result.returncode:
         raise RuntimeError('Application failed, raw log: ' + str(directory / 'run.log') + '\n' + '\n'.join(text.splitlines()[-25:]))
     check_output(app, directory, text)
+    if scaling_mode:check_actual_input(directory,case_for(app,p,scaling_mode))
     if mode == 'counter':
         rows = [json.loads(path.read_text()) for path in (directory / 'samples').glob('rank_*.json')]
         if sorted(row['rank'] for row in rows) != list(range(p)):
@@ -161,10 +174,13 @@ def main():
     parser.add_argument('--repetitions', type=int, default=2)
     parser.add_argument('--scales', type=int, nargs='+')
     parser.add_argument('--hz', type=int, default=250)
+    parser.add_argument('--scaling', choices=('native','strong','weak'), default='native')
     args = parser.parse_args()
     scales = args.scales or SCALES[args.app]
     try:validate_scales(args.app,scales)
     except ValueError as error:parser.error(str(error))
+    cases = [] if args.scaling == 'native' else [case_for(args.app,p,args.scaling) for p in scales]
+    if cases:validate_series(cases)
     if args.repetitions < 1 or args.hz < 1:
         parser.error('Positive repetitions and sampling frequency required')
     out = (args.output or REPO / 'results/analysis' / args.app / os.environ['SLURM_JOB_ID']).resolve()
@@ -178,11 +194,12 @@ def main():
             raise ValueError('Collector/postprocessor changed since preparation: ' + name)
     save(out / 'build-manifest.json', manifest)
     source_snapshot=out/'sources';source_snapshot.mkdir()
-    for name in ('collect.py','prepare_amss.py'):shutil.copyfile(HERE/name,source_snapshot/name)
+    for name in ('collect.py','prepare_amss.py','scaling_cases.py'):shutil.copyfile(HERE/name,source_snapshot/name)
     calibration=REPO/'build/analysis-demo/hardware-calibration.json'
     if calibration.is_file():shutil.copyfile(calibration,out/'hardware-calibration.json')
     protocol = dict(schema=1, app=args.app, scales=scales, repetitions=args.repetitions, timer_hz=args.hz,
-        scaling='weak' if args.app in ('lulesh', 'hpcg') else 'strong',
+        scaling=NATIVE_MODES[args.app] if args.scaling=='native' else args.scaling,
+        workload_policy='legacy-native' if not cases else 'explicit-scaling-v1',problem_series=cases,
         scope='MPI initialization/finalization excluded from rank counters; application native marker and complete mpirun wall both reported',
         order=['warmup', 'baseline-counter', 'counter', 'baseline-timer', 'timer'],
         hpcg_quick_path=args.app == 'hpcg', no_official_hpcg_rating=True,
@@ -190,18 +207,18 @@ def main():
         hardware_scope='Main thread, user-space, outside wrapped MPI calls; cycles/instructions/cache-misses in one pinned PMU group',
         runtime_definition='LULESH: grind_us * local_edge^3 * iterations / 1e6 (higher precision than printed elapsed); other native markers unchanged',
         decomposition_note='Sweep3D uses upstream remainder distribution for non-divisible global grid axes; resulting work imbalance is not a hardware diagnosis',
-        collection_source_sha256={name:hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in ('collect.py','prepare_amss.py')})
+        collection_source_sha256={name:hashlib.sha256((HERE/name).read_bytes()).hexdigest() for name in ('collect.py','prepare_amss.py','scaling_cases.py')})
     save(out / 'protocol.json', protocol)
     subprocess.run(['lscpu'], stdout=(out / 'topology.txt').open('w'), check=True)
     for p in scales:
         scale = out / ('P' + str(p))
         scale.mkdir()
-        execute(manifest, args.app, p, scale / 'warmup', 'warmup', args.hz)
+        execute(manifest, args.app, p, scale / 'warmup', 'warmup', args.hz,None if args.scaling=='native' else args.scaling)
         for rep in range(1, args.repetitions + 1):
             directory = scale / ('rep' + str(rep))
             directory.mkdir()
             for mode in ('baseline-counter', 'counter', 'baseline-timer', 'timer'):
-                execute(manifest, args.app, p, directory / mode, mode, args.hz)
+                execute(manifest, args.app, p, directory / mode, mode, args.hz,None if args.scaling=='native' else args.scaling)
     save(out / 'collection-complete.json', dict(app=args.app, scales=scales, repetitions=args.repetitions, passed=True))
     print('COLLECTION_READY=' + str(out), flush=True)
     from report import analyze
