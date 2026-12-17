@@ -185,7 +185,7 @@ endif()
 
 # Examples
 if(PERFLOW_BUILD_EXAMPLES)
-    add_subdirectory(examples)
+    add_subdirectory(demo examples)
 endif()
 
 # Python bindings

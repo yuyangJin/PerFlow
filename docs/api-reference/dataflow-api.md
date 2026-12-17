@@ -514,7 +514,7 @@ for top_n in [5, 10, 20]:
 
 ## Examples
 
-See `examples/dataflow_analysis_example.py` for comprehensive examples demonstrating:
+See `demo/dataflow_analysis_example.py` for comprehensive examples demonstrating:
 - Basic workflow building
 - Manual graph construction
 - Parallel execution

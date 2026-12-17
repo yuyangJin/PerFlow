@@ -1,0 +1,83 @@
+{
+  "amss-single": {
+    "path": "/A/u/shuixr/PerFlow-modelling/training-archives/amss-single.tar.gz",
+    "sha256": "b1112606f1da856f3c66bb44c66623f996705c50fc6a70a0edd24cedb0feba08",
+    "bytes": 11539308,
+    "configuration": {
+      "application": "amss",
+      "nodes": 1,
+      "processes": 8,
+      "size": 32,
+      "training_steps": [
+        12,
+        24
+      ],
+      "target_steps": 48,
+      "prediction_axis": "steps_only",
+      "error_limit_pct": 5,
+      "draws": 32
+    },
+    "manifest": "/A/u/shuixr/PerFlow-modelling/training-archives/amss-single.manifest.json"
+  },
+  "lulesh-single": {
+    "path": "/A/u/shuixr/PerFlow-modelling/training-archives/lulesh-single.tar.gz",
+    "sha256": "dfc4c2d8a47730221f525b407ff9ca7d810d2a371440e33dd9893795b426da41",
+    "bytes": 427819369,
+    "configuration": {
+      "application": "lulesh",
+      "nodes": 1,
+      "processes": 125,
+      "size": 30,
+      "training_processes": [
+        8,
+        27,
+        64
+      ],
+      "target_steps": 300,
+      "prediction_axis": "processes",
+      "error_limit_pct": 5,
+      "draws": null
+    },
+    "manifest": "/A/u/shuixr/PerFlow-modelling/training-archives/lulesh-single.manifest.json"
+  },
+  "lulesh-multi": {
+    "path": "/A/u/shuixr/PerFlow-modelling/training-archives/lulesh-multi.tar.gz",
+    "sha256": "c75ea06051fd658c70854d6589e38f63c9dda61dfe7de32e3b2445adf5537238",
+    "bytes": 711015285,
+    "configuration": {
+      "application": "lulesh",
+      "nodes": 4,
+      "processes": 216,
+      "size": 20,
+      "training_steps": [
+        60,
+        120
+      ],
+      "target_steps": 300,
+      "prediction_axis": "steps_only",
+      "error_limit_pct": 10,
+      "draws": 3
+    },
+    "manifest": "/A/u/shuixr/PerFlow-modelling/training-archives/lulesh-multi.manifest.json"
+  },
+  "amss-multi": {
+    "path": "/A/u/shuixr/PerFlow-modelling/training-archives/amss-multi.tar.gz",
+    "sha256": "f4c3d9ac6448e71e9d6d382719ade1a9670f37508219f60bbf98251248da954b",
+    "bytes": 323900008,
+    "configuration": {
+      "application": "amss",
+      "nodes": 4,
+      "processes": 256,
+      "size": 128,
+      "training_steps": [
+        10,
+        15
+      ],
+      "target_steps": 20,
+      "prediction_axis": "steps_only_online_mpi",
+      "error_limit_pct": 10,
+      "draws": 3
+    },
+    "manifest": "/A/u/shuixr/PerFlow-modelling/training-archives/amss-multi.manifest.json"
+  }
+}

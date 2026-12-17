@@ -33,3 +33,4 @@ python/perflow/*.pyd
 # NPB benchmark workspace and results
 tests/npb_benchmark/npb_workspace/
 tests/npb_benchmark/npb_results/
+/examples/*/outputs/

@@ -99,7 +99,7 @@ mpirun -n 4 ./your_mpi_app
 ### 4. Analyze Results
 The Python version (with C++ backend)
 ```bash
-python3 ./examples/simple_file_analysis.py /tmp/samples [num_processes]
+python3 ./demo/simple_file_analysis.py /tmp/samples [num_processes]
 ```
 
 The C++ version
@@ -180,8 +180,8 @@ results = graph.execute(executor=ParallelExecutor(max_workers=4))
 ### Python Examples
 
 See comprehensive Python examples in [`examples/`](examples/):
-- **[dataflow_analysis_example.py](examples/dataflow_analysis_example.py)** - Complete dataflow framework demonstration
-- **[simple_file_analysis.py](examples/simple_file_analysis.py)** - Basic file-based analysis
+- **[dataflow_analysis_example.py](demo/dataflow_analysis_example.py)** - Complete dataflow framework demonstration
+- **[simple_file_analysis.py](demo/simple_file_analysis.py)** - Basic file-based analysis
 
 📖 **[Python API Reference](docs/api-reference/python-api.md)** | **[Dataflow API Reference](docs/api-reference/dataflow-api.md)**
 
