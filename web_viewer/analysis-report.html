@@ -1,0 +1,8 @@
+﻿<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PerFlow · 性能瓶颈分析</title><link rel="stylesheet" href="analysis-report.css"></head>
+<body><header><div class="brand"><b>P</b> PerFlow <span>/ 性能瓶颈分析</span></div><select id="app" aria-label="应用"></select><label class="file">导入分析结果<input id="file" type="file" accept=".json"></label></header>
+<main><nav aria-label="分析视图"><button data-tab="balance">均衡性</button><button data-tab="strong">强可扩展性</button><button data-tab="weak">弱可扩展性</button></nav><p id="status" role="status" hidden></p>
+<section><div class="heading"><h1>调用树</h1><div id="controls"><select id="series" aria-label="采集系列"></select><select id="scale" aria-label="进程规模"></select></div></div>
+<div id="tree" aria-label="调用树"></div><details id="ranked"><summary>可扩展性瓶颈排名</summary><div id="ranking"></div></details></section>
+<section><div class="heading"><h2 id="title">函数详情</h2><select id="scope" aria-label="函数耗时口径"><option value="total_samples">含子调用耗时</option><option value="self_samples">自身耗时</option></select></div>
+<p id="path"></p><div id="chart"></div><div id="table"></div></section></main>
+<script src="analysis-data.js"></script><script src="analysis-report.js"></script></body></html>
