@@ -1,4 +1,4 @@
-﻿"""High-level workflow entry point with the standard analysis report contract."""
+"""High-level workflow entry point with the standard analysis report contract."""
 from pathlib import Path
 import argparse
 import json
@@ -7,7 +7,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[2]
 ANALYSIS=ROOT/'examples'/'analysis'
 sys.path.insert(0,str(ANALYSIS))
-sys.path.insert(0,str(ROOT/'examples'/'pattern'))
+
 
 def main():
     parser=argparse.ArgumentParser()
@@ -16,7 +16,7 @@ def main():
     parser.add_argument('--output',type=Path)
     parser.add_argument('--workers',type=int,default=16)
     args=parser.parse_args()
-    catalog=json.loads((ROOT/'examples'/'pattern'/'profile-cases.json').read_text())['cases']
+    catalog=json.loads((ROOT/'examples'/'analysis'/'cases.json').read_text())['cases']
     if args.case not in catalog:
         raise SystemExit('unsupported case: '+args.case)
     spec=catalog[args.case]

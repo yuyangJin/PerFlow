@@ -1,4 +1,4 @@
-﻿"""Run one original application smoke test and save its log under outputs."""
+"""Run one original application smoke test and save its log under outputs."""
 from pathlib import Path
 import argparse,subprocess
 def main():
