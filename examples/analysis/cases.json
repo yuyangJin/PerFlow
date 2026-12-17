@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "cases": {
+    "lulesh": {
+      "archive": "results/analysis/acceptance-inputs/v1/lulesh",
+      "manifest_sha256": "6f6d33d7af097b6192559f456ea28e930b53e03a7e8b5d230128cb210ae86530"
+    },
+    "amss": {
+      "archive": "results/analysis/acceptance-inputs/v1/amss",
+      "manifest_sha256": "cb34868d189794178ec64c9f4d7e07da32f5800e2232e19b3bfd5b18de001018"
+    },
+    "hpcg": {
+      "archive": "results/analysis/acceptance-inputs/v1/hpcg",
+      "manifest_sha256": "960989ee06652729db5a96626ea5a64877b7fb8632e114f3893f224582235d13"
+    },
+    "lammps": {
+      "archive": "results/analysis/acceptance-inputs/v1/lammps",
+      "manifest_sha256": "fc1e35f19385a5c8701bb59e4e1f7d3e4ad06b8c4e1fd846bcc617b5ae3b4f8e"
+    },
+    "sweep3d": {
+      "archive": "results/analysis/acceptance-inputs/v1/sweep3d",
+      "manifest_sha256": "e79f509e0b762ad64168a12b8848b598b71c55f369abf7c6c9a4386d35d8b4b7"
+    }
+  }
+}
